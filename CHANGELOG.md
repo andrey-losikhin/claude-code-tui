@@ -5,6 +5,10 @@ format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Spell checking (English, plus Russian when `ru.utf-8.spl` is installed) in note editors.
+
 ### Fixed
 
 - Heavy chats no longer look frozen or flicker: larger PTY parsing budget, no idle
