@@ -102,15 +102,18 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
         tui.send(b'\x1bh')
         tui.send(b'\x1b')
         assert str(root/'project') in json.loads(config.read_text())['collapsed_projects']
-        # Fuzzy popup must consume query input; body search excludes tool payloads.
+        # Chat search defaults to titles; opt-in body hits open the chat, not an editor.
         tui.send('\x1bа'.encode())
         tui.send(b'Unique')
+        tui.wait(lambda: any('0 чатов' in line for line in screen(tui)))
+        tui.send(b'\t ')
         tui.wait(lambda: any('Unique workspace needle' in line for line in screen(tui)))
         tui.send(b'\r')
-        tui.wait(lambda: editor_log.exists() and 'Uniqueworkspaceneedle' in tui.text())
-        tui.send(b':q\r')
-        tui.send(b'\x1bfDO NOT INDEX TOOL')
-        tui.wait(lambda: any('0 результатов' in line for line in screen(tui)))
+        tui.wait(lambda: not any('Поиск чатов' in line for line in screen(tui)))
+        assert len(records(launches))==2, 'Search restarted an open chat'
+        assert not editor_log.exists(), 'Enter in search opened an editor instead of a chat'
+        tui.send(b'\x1bfDO NOT INDEX TOOL\t ')
+        tui.wait(lambda: any('0 чатов' in line and 'По всему' in line for line in screen(tui)))
         tui.send(b'\x1b')
         # Resize sidebar via border and persist it; then hide/maximize and restore.
         tui.send(mouse(48,10)+mouse(60,10,drag=True)+mouse(60,10,release=True))
@@ -124,7 +127,7 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
         tui.wait(lambda: 'Проекты' in screen(tui)[0])
         # Create an unsaved nvim buffer, then append selection without overwriting it.
         tui.send(b'\x1bm')
-        tui.wait(lambda: len(records(editor_log))>=2 and 'Notes' in tui.text())
+        tui.wait(lambda: len(records(editor_log))>=1 and 'Notes' in tui.text())
         tui.send(b'GoUNSAVED BUFFER\x1b')
         note=root/'home/knowledge-base/claude-code-tui/notes'/f'{second}.md'
         assert 'UNSAVED BUFFER' not in note.read_text()

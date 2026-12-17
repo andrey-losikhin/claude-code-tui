@@ -32,6 +32,7 @@ flowchart LR
 | `events.rs` | Private local hook transport, activity states and notification worker |
 | `commands.rs`, `workspace.rs` | Shared action registry and fuzzy modal navigation |
 | `search.rs` | Cancellable bounded transcript/Markdown search worker |
+| `chat_search.rs` | Title-first chat table, grouped content hits and inline saved-note preview |
 | `main.rs` | Events, global shortcuts, focus, clipboard, temporary snapshots |
 | `app.rs` | Project rows, selected IDs, local overrides, live-state reconciliation |
 | `pty.rs` | Child processes, vt100 screens, resizing, input encoding and selection |
@@ -93,7 +94,13 @@ an unobscured dialogue is shown. Notification subprocesses run on a bounded
 worker and have a two-second timeout.
 
 Workspace popups intercept input ahead of child PTYs; commands and help share
-one registry. Search reads only saved message text and Markdown in a cancellable
+one registry. Alt+F stores a chat-search state in its popup: title matching runs
+on session metadata without reading transcripts; an opt-in scope enables the
+existing background worker. Hits are merged by UUID into one selectable chat row.
+Enter targets the real CLI session, never a snippet editor. Query, scope, table
+selection/offset and preview focus remain in the same popup. Note preview reads
+at most 256 KiB, strips terminal controls and never writes to Markdown or Neovim.
+The existing worker reads only saved message text and Markdown in a cancellable
 worker with explicit bounds, keeping snippets in memory. Note append operations
 use the running editor buffer when present. Layout percentages live in XDG
 config; maximizing is temporary and does not replace saved proportions.

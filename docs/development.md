@@ -31,7 +31,7 @@ rename, Russian global shortcuts, CLI key/paste protocols, mouse coordinates,
 chat-only selection, clipboard fallback and Neovim output snapshots. The workspace
 scenario also invokes the real hook adapter with synthetic events, verifies unread
 markers and opt-in notification content, fuzzy/global modals, saved layout dragging,
-message search excluding tools, and selection append preserving a dirty editor.
+title-first chat search with opt-in message search excluding tools and Enter resuming the chat, and selection append preserving a dirty editor.
 The panel-digits scenario verifies classic Alt, CSI-u/repeats from active Claude
 and Neovim insert mode, modals/viewers, hidden/maximized panels and launcher argv
 with stub terminals. It does

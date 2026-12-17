@@ -27,7 +27,7 @@ switch between running sessions, and edit per-chat Markdown notes in Neovim.
 - View the active chat's screen and retained scrollback in Neovim.
 - Terminal palette, native CLI colors, mouse navigation and Cyrillic shortcuts.
 - CLI event statuses and unread background replies; optional desktop/sound alerts.
-- Fuzzy chat switching, command palette, full-text message/Markdown search.
+- Chat-title search and switching, command palette, optional message/Markdown search.
 - Knowledge-base catalog and selected chat fragments added to Neovim notes.
 - Drag-to-resize panels, saved proportions, sidebar toggle and maximized chat.
 - Desktop-menu installation for Ghostty or Kitty.
@@ -88,12 +88,12 @@ existing terminal/window-manager bindings can still intercept them.
 | `Alt+←/→/↑/↓` | Move between panels according to their position |
 | `Alt+N` / `Alt+Т` | New chat: select a project directory |
 | `Alt+O` / `Alt+Щ` | Named workspace session manager |
-| `Alt+S` / `Alt+Ы` | Fuzzy switcher: open and recent chats |
+| `Alt+S` / `Alt+Ы` | Chat search: open and recent chats |
 | `Alt+J` / `Alt+О` | Return to the previous chat |
 | `Alt+K` / `Alt+Л` | Searchable command palette |
 | `Alt+H` / `Alt+Р` | Popup listing all TUI shortcuts |
 | `Alt+Z` / `Alt+Я` | Collapse all projects |
-| `Alt+F` / `Alt+А` | Search message text and Markdown notes |
+| `Alt+F` / `Alt+А` | Search chats by title; optionally include message/note text |
 | `Alt+L` / `Alt+Д` | Knowledge-base note catalog |
 | `Alt+E` / `Alt+У` | Append the last Claude-pane selection to the active note |
 | `Alt+U` / `Alt+Г` | Hide/show the sidebar |
@@ -155,7 +155,22 @@ Desktop alerts require `notify-send`; both alert options are opt-in and saved.
 Notifications contain no chat text. The private local hook socket is removed on
 normal exit; hook payload text is neither persisted nor forwarded to it.
 
-Search runs in a cancellable worker over top-level user/assistant text and saved
+Alt+F and Alt+S share the same table and start with **chat titles only**, including open chats that have no saved
+transcript yet. Click the checkbox “По всему содержимому”, or press Tab then
+Space, to include saved messages and notes. Results are grouped into one table
+row per chat: project, title, match count, note icon ✎ and a short match excerpt.
+Columns adapt to the terminal width; arrows and PageUp/PageDown scroll results.
+A click selects a row; Enter opens/resumes its chat, including from a content match.
+
+Tab cycles query → checkbox → results → note preview (when open). In the results,
+N or Russian Т opens the selected chat's saved Markdown note **inside search**.
+The query, scope and selected row remain intact. In the query field, these keys
+still type normally. Scroll the preview with arrows/PageUp/PageDown or the mouse
+wheel; Esc closes the preview first, then the search. Preview is read-only and
+bounded to 256 KiB; unsaved Neovim changes are not included. Notes without a known
+chat remain accessible through the separate Alt+L catalog.
+
+Opt-in content search runs in a cancellable worker over top-level user/assistant text and saved
 Markdown. Tool payloads and subagent records are excluded. Limits: 200 results,
 5 seconds, 32 MiB per file, 1 MiB per record; skipped/limited work is shown in the
 popup. Results open the associated chat and a read-only Neovim view positioned
