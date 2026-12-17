@@ -76,7 +76,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         key: 'f',
         russian: 'а',
-        label: "Поиск по сообщениям и заметкам",
+        label: "Поиск чатов · названия / всё содержимое",
     },
     Command {
         key: 'k',

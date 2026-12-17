@@ -7,6 +7,12 @@ format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Heavy chats no longer look frozen or flicker: larger PTY parsing budget, no idle
+  wait while output is queued, and each redraw is wrapped in synchronized update.
+- PTY input is written on a dedicated thread, so a child that stops reading cannot
+  freeze the UI; DSR/DA terminal queries are answered; closing a chat or exiting
+  terminates the whole process group (SIGTERM, then SIGKILL); the screen redraws
+  only when output, input or a 250 ms tick changes it.
 - Preserve child DECSCUSR cursor shapes per PTY and apply the focused editor/CLI
   shape; reset the terminal default on focus changes and exit.
 - Ignore desktop Super+Space layout switching in TUI input instead of forwarding
@@ -29,6 +35,11 @@ format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Project metadata is recognized after large startup records.
 
 ### Changed
+
+- Alt+F and Alt+S share title-first chat search, with an opt-in content checkbox and one
+  responsive table row per chat grouping message/note hits. Enter opens the chat.
+- Show note markers and a bounded inline read-only Markdown preview on N/Т from
+  results; retain query, scope and selection while viewing and closing a note.
 
 - Public docs cover hook/search/notification boundaries, terminal overrides,
   troubleshooting and maintainer merge/release gates.

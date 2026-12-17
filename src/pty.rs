@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
 
 use crossterm::cursor::SetCursorStyle;
@@ -16,7 +16,7 @@ struct ManagedSession {
     title: String,
     project_path: PathBuf,
     master: Box<dyn MasterPty>,
-    writer: Box<dyn Write + Send>,
+    writer: InputWriter,
     child: Box<dyn Child + Send + Sync>,
     output: Receiver<Vec<u8>>,
     parser: Parser<CursorState>,
@@ -25,23 +25,40 @@ struct ManagedSession {
 
 struct CursorState {
     style: SetCursorStyle,
+    /// Answers to terminal queries (DSR/DA) that the child waits for.
+    replies: Vec<u8>,
 }
 impl Default for CursorState {
     fn default() -> Self {
         Self {
             style: SetCursorStyle::DefaultUserShape,
+            replies: Vec::new(),
         }
     }
 }
 impl vt100::Callbacks for CursorState {
     fn unhandled_csi(
         &mut self,
-        _: &mut vt100::Screen,
+        screen: &mut vt100::Screen,
         first: Option<u8>,
         second: Option<u8>,
         params: &[&[u16]],
         command: char,
     ) {
+        if first.is_none() && second.is_none() && self.replies.len() < 1024 {
+            let param = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+            match (command, param) {
+                ('n', 5) => self.replies.extend_from_slice(b"\x1b[0n"),
+                ('n', 6) => {
+                    let (row, col) = screen.cursor_position();
+                    let reply = format!("\x1b[{};{}R", row + 1, col + 1);
+                    self.replies.extend_from_slice(reply.as_bytes());
+                }
+                ('c', 0) => self.replies.extend_from_slice(b"\x1b[?62;22c"),
+                _ => {}
+            }
+            return;
+        }
         // DECSCUSR: retain only cursor shape, never replay arbitrary child output.
         if first != Some(b' ')
             || second.is_some()
@@ -64,6 +81,47 @@ impl vt100::Callbacks for CursorState {
     }
 }
 
+/// Non-blocking PTY input: a dedicated thread performs the (possibly blocking) writes,
+/// so a child that stops reading stdin cannot freeze the whole UI.
+struct InputWriter {
+    queue: SyncSender<Vec<u8>>,
+}
+
+impl InputWriter {
+    fn spawn(mut writer: Box<dyn Write + Send>) -> Self {
+        let (queue, receiver) = mpsc::sync_channel::<Vec<u8>>(512);
+        thread::spawn(move || {
+            while let Ok(bytes) = receiver.recv() {
+                if writer
+                    .write_all(&bytes)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self { queue }
+    }
+
+    fn send(&self, bytes: &[u8]) -> io::Result<()> {
+        for chunk in bytes.chunks(4096) {
+            self.queue
+                .try_send(chunk.to_vec())
+                .map_err(|error| match error {
+                    TrySendError::Full(_) => io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "процесс не читает ввод, очередь переполнена",
+                    ),
+                    TrySendError::Disconnected(_) => {
+                        io::Error::new(io::ErrorKind::BrokenPipe, "процесс закрыл ввод")
+                    }
+                })?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct OpenSession {
     pub id: String,
@@ -80,6 +138,8 @@ pub struct PtyManager {
     active: Option<String>,
     selection: Option<DragSelection>,
     next_background: usize,
+    backlog: bool,
+    fresh: bool,
     pub hook_settings: Option<String>,
 }
 
@@ -314,7 +374,7 @@ impl PtyManager {
         let handles = (|| {
             let reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
             let writer = pair.master.take_writer().map_err(io::Error::other)?;
-            Ok::<_, io::Error>((reader, writer))
+            Ok::<_, io::Error>((reader, InputWriter::spawn(writer)))
         })();
         let (reader, writer) = match handles {
             Ok(handles) => handles,
@@ -427,19 +487,18 @@ impl PtyManager {
         };
 
         if session.stopped.is_none() {
-            match session.child.try_wait().map_err(io::Error::other)? {
-                Some(_) => {}
-                None => {
-                    session.child.kill().map_err(io::Error::other)?;
-                    let _ = session.child.wait().map_err(io::Error::other)?;
-                }
-            }
+            terminate(vec![&mut session.child]);
         }
 
         self.sessions.remove(&id);
         self.order.retain(|session_id| session_id != &id);
         self.active = None;
         Ok(Some(id))
+    }
+
+    /// True when the last drain stopped on its time budget with output still queued.
+    pub fn has_backlog(&self) -> bool {
+        self.backlog
     }
 
     pub fn drain_output(&mut self) -> bool {
@@ -459,30 +518,40 @@ impl PtyManager {
             self.next_background = (offset + 1) % background.len();
         }
         ids.extend(background);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(4);
+        let start = std::time::Instant::now();
+        let deadline = start + std::time::Duration::from_millis(14);
+        self.backlog = false;
+        let mut active_busy = false;
+        let mut processed = false;
         for id in ids {
             let Some(session) = self.sessions.get_mut(&id) else {
                 continue;
             };
-            // Bounded work also prevents active output from starving hidden PTYs.
-            let session_deadline =
-                deadline.min(std::time::Instant::now() + std::time::Duration::from_millis(2));
-            let chunks = if self.active.as_ref() == Some(&id) {
-                64
-            } else {
-                4
-            };
-            for _ in 0..chunks {
+            // Active output gets most of the budget so a CLI frame is rarely shown half-parsed;
+            // hidden children are time-boxed so they cannot starve each other or the UI.
+            let is_active = self.active.as_ref() == Some(&id);
+            // Hidden children get more time when the active one has nothing queued.
+            let share = std::time::Duration::from_millis(match (is_active, active_busy) {
+                (true, _) => 8,
+                (false, true) => 2,
+                (false, false) => 6,
+            });
+            let session_deadline = deadline.min(std::time::Instant::now() + share);
+            loop {
                 if std::time::Instant::now() >= session_deadline {
+                    self.backlog = true;
+                    active_busy |= is_active;
                     break;
                 }
                 let Ok(bytes) = session.output.try_recv() else {
                     break;
                 };
                 session.parser.process(&bytes);
-                if std::time::Instant::now() >= session_deadline {
-                    break;
-                }
+                processed = true;
+            }
+            let replies = std::mem::take(&mut session.parser.callbacks_mut().replies);
+            if !replies.is_empty() {
+                let _ = session.writer.send(&replies);
             }
             if session.stopped.is_none() {
                 match session.child.try_wait() {
@@ -495,7 +564,13 @@ impl PtyManager {
                 }
             }
         }
+        self.fresh |= processed;
         completed
+    }
+
+    /// True once if any child output was parsed since the last call (screen may differ).
+    pub fn take_fresh_output(&mut self) -> bool {
+        std::mem::take(&mut self.fresh)
     }
 
     pub fn remove_stopped(&mut self) {
@@ -582,8 +657,7 @@ impl PtyManager {
             screen.mouse_protocol_mode(),
             screen.mouse_protocol_encoding(),
         ) {
-            session.writer.write_all(&bytes)?;
-            session.writer.flush()?;
+            session.writer.send(&bytes)?;
         } else if screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None {
             let scroll = screen.scrollback();
             let next = match mouse.kind {
@@ -661,9 +735,7 @@ impl PtyManager {
             return Ok(());
         }
         session.parser.screen_mut().set_scrollback(0);
-        session.writer.write_all(bytes)?;
-        session.writer.flush()?;
-        Ok(())
+        session.writer.send(bytes)
     }
 
     pub fn active_lines(&self) -> Vec<Line<'static>> {
@@ -986,20 +1058,67 @@ fn map_color(color: VtColor) -> Color {
 
 impl Drop for PtyManager {
     fn drop(&mut self) {
-        for session in self.sessions.values_mut() {
-            if session.stopped.is_none() {
-                // Stop the child before closing the PTY master; portable-pty
-                // sends newline/EOT while dropping the master.
-                let _ = session.child.kill();
-                let _ = session.child.wait();
-            }
+        // Stop children before closing the PTY master; portable-pty
+        // sends newline/EOT while dropping the master.
+        terminate(
+            self.sessions
+                .values_mut()
+                .filter(|session| session.stopped.is_none())
+                .map(|session| &mut session.child)
+                .collect(),
+        );
+    }
+}
+
+fn signal_group(child: &(dyn Child + Send + Sync), signal: i32) {
+    if let Some(pid) = child.process_id().and_then(|pid| i32::try_from(pid).ok()) {
+        // The child is a session leader (portable-pty calls setsid), so its pid is
+        // the process group id; this also reaches MCP servers and hooks it spawned.
+        // SAFETY: kill(2) takes plain integers and has no memory-safety preconditions.
+        unsafe {
+            libc::kill(-pid, signal);
         }
+    }
+}
+
+/// SIGTERM the whole group, wait briefly, then SIGKILL whatever is left.
+fn terminate(mut children: Vec<&mut Box<dyn Child + Send + Sync>>) {
+    for child in &children {
+        signal_group(child.as_ref(), libc::SIGTERM);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while !children.is_empty() && std::time::Instant::now() < deadline {
+        children.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
+        if !children.is_empty() {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    for child in children {
+        signal_group(child.as_ref(), libc::SIGKILL);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
 #[cfg(test)]
 mod mouse_tests {
     use super::*;
+    #[test]
+    fn terminal_queries_are_answered_and_input_queue_is_bounded() {
+        let mut parser = Parser::new_with_callbacks(10, 20, 0, CursorState::default());
+        parser.process(b"ab\x1b[6n\x1b[5n\x1b[c\x1b[?u");
+        assert_eq!(
+            parser.callbacks().replies,
+            b"\x1b[1;3R\x1b[0n\x1b[?62;22c".to_vec()
+        );
+        let (queue, _receiver) = mpsc::sync_channel(1);
+        let writer = InputWriter { queue };
+        assert!(writer.send(b"x").is_ok());
+        assert_eq!(
+            writer.send(b"y").unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
     #[test]
     fn translated_mouse_coordinates_and_modes() {
         use vt100::{MouseProtocolEncoding as Encoding, MouseProtocolMode as Mode};

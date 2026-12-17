@@ -30,6 +30,7 @@ pub enum Kind {
     Notes,
 }
 pub struct Popup {
+    pub search: Option<crate::chat_search::State>,
     pub kind: Kind,
     pub query: String,
     pub entries: Vec<Entry>,
@@ -39,6 +40,8 @@ pub struct Popup {
 impl Popup {
     pub fn new(kind: Kind, entries: Vec<Entry>) -> Self {
         Self {
+            search: matches!(kind, Kind::Search | Kind::Switcher)
+                .then(crate::chat_search::State::default),
             kind,
             query: String::new(),
             entries,
@@ -52,7 +55,7 @@ impl Popup {
             Kind::WorkspaceName => "Название сессии",
             Kind::Commands => "Команды",
             Kind::Switcher => "Переключить чат",
-            Kind::Search => "Поиск сообщений и заметок",
+            Kind::Search => "Поиск чатов",
             Kind::Notes => "База знаний · заметки",
         }
     }
@@ -76,6 +79,9 @@ impl Popup {
         items.into_iter().map(|(_, entry)| entry).collect()
     }
     pub fn key(&mut self, key: KeyCode) -> Option<Target> {
+        if self.search.is_some() {
+            return crate::chat_search::key(self, key);
+        }
         let count = self.filtered().len();
         match key {
             KeyCode::Down => self.selected = (self.selected + 1).min(count.saturating_sub(1)),

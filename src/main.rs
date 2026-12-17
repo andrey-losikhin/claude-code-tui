@@ -1,4 +1,5 @@
 mod app;
+mod chat_search;
 mod commands;
 mod config;
 mod events;
@@ -73,6 +74,9 @@ fn main() -> io::Result<()> {
     let mut tracked_chat: Option<String> = None;
     let notifier = events::Notifier::new();
     let mut last_history_refresh = Instant::now();
+    let mut mouse_layout = ui::MouseLayout::default();
+    let mut force_draw = true;
+    let mut last_draw = Instant::now();
     while !app.should_quit {
         output_viewer.drain_output();
         output_viewer.remove_stopped();
@@ -147,38 +151,71 @@ fn main() -> io::Result<()> {
                 FocusPanel::Projects
             };
         }
-        if let Some(popup) = &mut app.popup
-            && popup.kind == workspace::Kind::Search
+        if app
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.search.is_some())
         {
-            if let Some(result) = search_worker.result() {
-                popup.entries = result.entries;
+            let mut popup = app.popup.take().unwrap();
+            let all = popup.search.as_ref().is_some_and(|state| state.all);
+            let request = format!("{all}:{}", popup.query);
+            if request != search_query_sent {
+                search_worker.cancel();
+                if let Some(state) = &mut popup.search {
+                    state.catalog = chat_search::State::catalog(
+                        &app.sessions,
+                        |id| app.display_title_for_id(id),
+                        notes.catalog(),
+                    );
+                    state.titles(&popup.query);
+                }
                 popup.selected = 0;
+                popup.hint = "По названиям".into();
+                chat_search::publish(&mut popup);
+                if all && !popup.query.trim().is_empty() {
+                    let sources = search::sources(
+                        &app.sessions,
+                        |id| app.display_title_for_id(id),
+                        notes.catalog(),
+                    );
+                    if search_worker
+                        .request(popup.query.clone(), sources)
+                        .is_some()
+                    {
+                        search_query_sent = request;
+                        popup.hint = "Поиск… по сообщениям и заметкам".into();
+                    }
+                } else {
+                    search_query_sent = request;
+                    if all {
+                        popup.hint = "Введите запрос для поиска по содержимому".into();
+                    }
+                }
+            }
+            if all && let Some(result) = search_worker.result() {
+                let selected_id = popup
+                    .search
+                    .as_ref()
+                    .and_then(|s| s.rows.get(popup.selected))
+                    .map(|r| r.id.clone());
+                if let Some(state) = &mut popup.search {
+                    state.merge(result.entries, &popup.query);
+                    popup.selected = selected_id
+                        .and_then(|id| state.rows.iter().position(|r| r.id == id))
+                        .unwrap_or(0);
+                }
+                chat_search::publish(&mut popup);
                 popup.hint = format!(
-                    "{} результатов · {} пропущено{}",
-                    popup.entries.len(),
+                    "По всему · {} пропущено{}",
                     result.skipped,
                     if result.limited {
-                        " · поиск ограничен"
+                        " · достигнут лимит поиска"
                     } else {
                         ""
                     }
                 );
             }
-            if popup.query != search_query_sent {
-                let query = popup.query.clone();
-                let sources = search::sources(
-                    &app.sessions,
-                    |id| app.display_title_for_id(id),
-                    notes.catalog(),
-                );
-                if search_worker.request(query.clone(), sources).is_some() {
-                    search_query_sent = query;
-                    if let Some(popup) = &mut app.popup {
-                        popup.entries.clear();
-                        popup.hint = "Поиск…".into();
-                    }
-                }
-            }
+            app.popup = Some(popup);
         }
         let current_chat = processes.active_id().map(str::to_owned);
         if current_chat != tracked_chat {
@@ -200,34 +237,43 @@ fn main() -> io::Result<()> {
         if let Some(area) = note_area {
             notes.resize(area);
         }
-        let chat_lines = processes.active_lines();
         let open_sessions = processes.open_sessions();
-        let cursor = processes.active_cursor();
-        let mut mouse_layout = ui::MouseLayout::default();
-        terminal.draw(|frame| {
-            if output_viewer.active_id().is_some() {
-                let block = ratatui::widgets::Block::bordered()
-                    .title("2 · Вывод активного чата · :q / Alt+B вернуться");
-                frame.render_widget(
-                    ratatui::widgets::Paragraph::new(output_viewer.active_lines()).block(block),
-                    bounds,
-                );
-                if let Some((row, col)) = output_viewer.active_cursor() {
-                    frame.set_cursor_position((bounds.x + 1 + col, bounds.y + 1 + row));
+        let fresh = processes.take_fresh_output()
+            | output_viewer.take_fresh_output()
+            | notes.take_fresh_output();
+        // Redraw only when something may have changed; a slow tick covers timers and status text.
+        if force_draw || fresh || completed || last_draw.elapsed() >= Duration::from_millis(250) {
+            force_draw = false;
+            last_draw = Instant::now();
+            let chat_lines = processes.active_lines();
+            let cursor = processes.active_cursor();
+            crossterm::queue!(io::stdout(), crossterm::terminal::BeginSynchronizedUpdate)?;
+            terminal.draw(|frame| {
+                if output_viewer.active_id().is_some() {
+                    let block = ratatui::widgets::Block::bordered()
+                        .title("2 · Вывод активного чата · :q / Alt+B вернуться");
+                    frame.render_widget(
+                        ratatui::widgets::Paragraph::new(output_viewer.active_lines()).block(block),
+                        bounds,
+                    );
+                    if let Some((row, col)) = output_viewer.active_cursor() {
+                        frame.set_cursor_position((bounds.x + 1 + col, bounds.y + 1 + row));
+                    }
+                    return;
                 }
-                return;
-            }
-            mouse_layout = ui::render(
-                frame,
-                &mut app,
-                theme,
-                &chat_lines,
-                &open_sessions,
-                processes.active_title(),
-                cursor,
-                &notes,
-            );
-        })?;
+                mouse_layout = ui::render(
+                    frame,
+                    &mut app,
+                    theme,
+                    &chat_lines,
+                    &open_sessions,
+                    processes.active_title(),
+                    cursor,
+                    &notes,
+                );
+            })?;
+            crossterm::execute!(io::stdout(), crossterm::terminal::EndSynchronizedUpdate)?;
+        }
 
         let cursor_style = if app.popup.is_some() || app.help_visible || app.input_active() {
             SetCursorStyle::DefaultUserShape
@@ -245,7 +291,13 @@ fn main() -> io::Result<()> {
             last_cursor_style = Some(cursor_style);
         }
 
-        if event::poll(Duration::from_millis(16))? {
+        let idle = if processes.has_backlog() {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(16)
+        };
+        if event::poll(idle)? {
+            force_draw = true;
             let mut input = event::read()?;
             // Desktop layout switching can also arrive through enhanced keyboard input.
             if matches!(&input, Event::Key(key) if key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::SUPER)
@@ -274,6 +326,14 @@ fn main() -> io::Result<()> {
                         if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                     {
                         if key.code == KeyCode::Esc {
+                            if app
+                                .popup
+                                .as_mut()
+                                .and_then(|popup| popup.search.as_mut())
+                                .is_some_and(|state| state.close_preview())
+                            {
+                                continue;
+                            }
                             app.popup = None;
                             search_worker.cancel();
                             continue;
@@ -284,38 +344,56 @@ fn main() -> io::Result<()> {
                                 KeyCode::Char(c) => app::App::shortcut_character(c),
                                 _ => '\0',
                             }))
+                        } else if app
+                            .popup
+                            .as_ref()
+                            .is_some_and(|popup| popup.search.is_some())
+                            && key.modifiers.contains(KeyModifiers::CONTROL)
+                        {
+                            None
                         } else {
                             app.popup.as_mut().and_then(|popup| popup.key(key.code))
                         }
                     }
                     Event::Mouse(mouse) => {
-                        if let Some((rect, offset)) = mouse_layout.popup {
-                            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                                && rect.contains((mouse.column, mouse.row).into())
-                                && mouse.row > rect.y
-                                && mouse.row < rect.bottom().saturating_sub(1)
-                            {
-                                if let Some(popup) = &mut app.popup {
-                                    popup.selected = offset + usize::from(mouse.row - rect.y - 1);
-                                    popup.key(KeyCode::Enter)
+                        if let Some(boxes) = mouse_layout.search {
+                            app.popup
+                                .as_mut()
+                                .and_then(|popup| chat_search::mouse(popup, boxes, *mouse))
+                        } else {
+                            if let Some((rect, offset)) = mouse_layout.popup {
+                                if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                                    && rect.contains((mouse.column, mouse.row).into())
+                                    && mouse.row > rect.y
+                                    && mouse.row < rect.bottom().saturating_sub(1)
+                                {
+                                    if let Some(popup) = &mut app.popup {
+                                        popup.selected =
+                                            offset + usize::from(mouse.row - rect.y - 1);
+                                        popup.key(KeyCode::Enter)
+                                    } else {
+                                        None
+                                    }
+                                } else if let Some(popup) = &mut app.popup {
+                                    match mouse.kind {
+                                        MouseEventKind::ScrollDown => popup.key(KeyCode::Down),
+                                        MouseEventKind::ScrollUp => popup.key(KeyCode::Up),
+                                        _ => None,
+                                    }
                                 } else {
                                     None
-                                }
-                            } else if let Some(popup) = &mut app.popup {
-                                match mouse.kind {
-                                    MouseEventKind::ScrollDown => popup.key(KeyCode::Down),
-                                    MouseEventKind::ScrollUp => popup.key(KeyCode::Up),
-                                    _ => None,
                                 }
                             } else {
                                 None
                             }
-                        } else {
-                            None
                         }
                     }
                     Event::Paste(text) => {
                         if let Some(popup) = &mut app.popup {
+                            if let Some(state) = &mut popup.search {
+                                state.focus = chat_search::Focus::Query;
+                                state.preview = None;
+                            }
                             for character in text.chars().filter(|c| !c.is_control()) {
                                 popup.key(KeyCode::Char(character));
                             }
@@ -556,6 +634,8 @@ fn main() -> io::Result<()> {
                     's' | 'k' => {
                         app.cancel_input_modes();
                         app.help_visible = false;
+                        search_worker.cancel();
+                        search_query_sent.clear();
                         let entries = if shortcut == 'k' {
                             commands::COMMANDS
                                 .iter()
@@ -565,36 +645,7 @@ fn main() -> io::Result<()> {
                                 })
                                 .collect()
                         } else {
-                            let mut entries = Vec::new();
-                            for session in &open_sessions {
-                                entries.push(workspace::Entry {
-                                    label: format!(
-                                        "◉ {} · {}",
-                                        session.title,
-                                        session.project_path.display()
-                                    ),
-                                    target: workspace::Target::Chat(
-                                        session.id.clone(),
-                                        session.project_path.clone(),
-                                    ),
-                                });
-                            }
-                            for session in &app.sessions {
-                                if !open_sessions.iter().any(|open| open.id == session.id) {
-                                    entries.push(workspace::Entry {
-                                        label: format!(
-                                            "{} · {}",
-                                            app.display_title_for_id(&session.id),
-                                            session.project_path.display()
-                                        ),
-                                        target: workspace::Target::Chat(
-                                            session.id.clone(),
-                                            session.project_path.clone(),
-                                        ),
-                                    });
-                                }
-                            }
-                            entries
+                            Vec::new()
                         };
                         app.popup = Some(workspace::Popup::new(
                             if shortcut == 'k' {

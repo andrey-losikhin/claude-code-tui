@@ -13,6 +13,7 @@ use crate::theme::Theme;
 
 #[derive(Default)]
 pub struct MouseLayout {
+    pub search: Option<crate::chat_search::HitBoxes>,
     pub projects: Rect,
     pub sessions: Rect,
     pub project_offset: usize,
@@ -388,35 +389,41 @@ pub fn render(
         .as_ref()
         .map(|dialog| render_new_chat(frame, dialog, theme));
     let mut popup_layout = None;
-    if let Some(dialog) = &app.popup {
+    let mut search_layout = None;
+    if let Some(dialog) = &mut app.popup {
         let popup = centered_rect(88, 80, frame.area());
-        frame.render_widget(Clear, popup);
-        let entries = dialog.filtered();
-        let items: Vec<ListItem> = entries
-            .iter()
-            .map(|entry| ListItem::new(entry.label.clone()))
-            .collect();
-        let mut state = ListState::default()
-            .with_selected(Some(dialog.selected.min(entries.len().saturating_sub(1))));
-        frame.render_stateful_widget(
-            List::new(items)
-                .highlight_style(theme.selected_row())
-                .block(
-                    Block::bordered()
-                        .border_style(theme.focused_border(true))
-                        .title(format!(
-                            "{}: {} · {} · Esc закрыть",
-                            dialog.title(),
-                            dialog.query,
-                            dialog.hint
-                        )),
-                ),
-            popup,
-            &mut state,
-        );
-        popup_layout = Some((popup, state.offset()));
+        if dialog.search.is_some() {
+            search_layout = Some(crate::chat_search::render(frame, dialog, popup, theme));
+        } else {
+            frame.render_widget(Clear, popup);
+            let entries = dialog.filtered();
+            let items: Vec<ListItem> = entries
+                .iter()
+                .map(|entry| ListItem::new(entry.label.clone()))
+                .collect();
+            let mut state = ListState::default()
+                .with_selected(Some(dialog.selected.min(entries.len().saturating_sub(1))));
+            frame.render_stateful_widget(
+                List::new(items)
+                    .highlight_style(theme.selected_row())
+                    .block(
+                        Block::bordered()
+                            .border_style(theme.focused_border(true))
+                            .title(format!(
+                                "{}: {} · {} · Esc закрыть",
+                                dialog.title(),
+                                dialog.query,
+                                dialog.hint
+                            )),
+                    ),
+                popup,
+                &mut state,
+            );
+            popup_layout = Some((popup, state.offset()));
+        }
     }
     MouseLayout {
+        search: search_layout,
         projects: left_areas[0],
         sessions: left_areas[1],
         project_offset: list_state.offset(),

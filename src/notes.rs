@@ -256,6 +256,10 @@ impl NotesManager {
             .and_then(|id| self.note_path(id).ok())
     }
 
+    pub fn take_fresh_output(&mut self) -> bool {
+        self.editors.take_fresh_output()
+    }
+
     pub fn send_key(&mut self, key: KeyEvent) -> io::Result<()> {
         self.editors.send_key(key)
     }

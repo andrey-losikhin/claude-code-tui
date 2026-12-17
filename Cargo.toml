@@ -15,6 +15,7 @@ publish = false
 
 [dependencies]
 crossterm = "0.29"
+libc = "0.2"
 portable-pty = "0.9"
 ratatui = "0.30.2"
 serde = { version = "1", features = ["derive"] }
