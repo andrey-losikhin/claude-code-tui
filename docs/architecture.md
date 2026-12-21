@@ -59,7 +59,7 @@ older TUI-local override. Local titles otherwise stay in the TUI configuration.
 
 Exact Alt shortcuts belong to the TUI; modified native CLI keys are encoded for
 the PTY. Keyboard enhancement and paste/mouse modes are restored on exit.
-A typed vt100 callback retains only valid DECSCUSR cursor shapes per child PTY.
+Each vt100 screen tracks the child PTY’s DECSCUSR cursor shape.
 After rendering, the outer terminal receives the focused child's shape through
 Crossterm; modal/sidebar focus and exit restore the terminal default. No raw child
 escape sequences are replayed. Super+Space events are consumed before modal and

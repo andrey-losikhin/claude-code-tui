@@ -23,11 +23,12 @@ struct ManagedSession {
     stopped: Option<String>,
 }
 
+#[derive(Default)]
 struct CursorState {
-    style: SetCursorStyle,
     /// Answers to terminal queries (DSR/DA) that the child waits for.
     replies: Vec<u8>,
 }
+
 fn dimension(value: u16) -> std::num::NonZeroU16 {
     std::num::NonZeroU16::new(value).unwrap_or(std::num::NonZeroU16::MIN)
 }
@@ -37,14 +38,19 @@ fn screen_size(screen: &vt100::Screen) -> (u16, u16) {
     (rows.get(), cols.get())
 }
 
-impl Default for CursorState {
-    fn default() -> Self {
-        Self {
-            style: SetCursorStyle::DefaultUserShape,
-            replies: Vec::new(),
-        }
+fn cursor_style(screen: &vt100::Screen) -> SetCursorStyle {
+    use vt100::CursorStyle;
+    match screen.cursor_style() {
+        CursorStyle::Default => SetCursorStyle::DefaultUserShape,
+        CursorStyle::BlinkBlock => SetCursorStyle::BlinkingBlock,
+        CursorStyle::SteadyBlock => SetCursorStyle::SteadyBlock,
+        CursorStyle::BlinkUnderline => SetCursorStyle::BlinkingUnderScore,
+        CursorStyle::SteadyUnderline => SetCursorStyle::SteadyUnderScore,
+        CursorStyle::BlinkVerticalBar => SetCursorStyle::BlinkingBar,
+        CursorStyle::SteadyVerticalBar => SetCursorStyle::SteadyBar,
     }
 }
+
 impl vt100::Callbacks for CursorState {
     fn unhandled_csi(
         &mut self,
@@ -66,27 +72,7 @@ impl vt100::Callbacks for CursorState {
                 ('c', 0) => self.replies.extend_from_slice(b"\x1b[?62;22c"),
                 _ => {}
             }
-            return;
         }
-        // DECSCUSR: retain only cursor shape, never replay arbitrary child output.
-        if first != Some(b' ')
-            || second.is_some()
-            || command != 'q'
-            || params.len() > 1
-            || params.first().is_some_and(|p| p.len() > 1)
-        {
-            return;
-        }
-        self.style = match params.first().and_then(|p| p.first()).copied().unwrap_or(0) {
-            0 => SetCursorStyle::DefaultUserShape,
-            1 => SetCursorStyle::BlinkingBlock,
-            2 => SetCursorStyle::SteadyBlock,
-            3 => SetCursorStyle::BlinkingUnderScore,
-            4 => SetCursorStyle::SteadyUnderScore,
-            5 => SetCursorStyle::BlinkingBar,
-            6 => SetCursorStyle::SteadyBar,
-            _ => return,
-        };
     }
 }
 
@@ -476,7 +462,7 @@ impl PtyManager {
         self.active
             .as_ref()
             .and_then(|id| self.sessions.get(id))
-            .map(|session| session.parser.callbacks().style)
+            .map(|session| cursor_style(session.parser.screen()))
             .unwrap_or(SetCursorStyle::DefaultUserShape)
     }
 
@@ -1127,6 +1113,22 @@ fn terminate(mut children: Vec<&mut Box<dyn Child + Send + Sync>>) {
 #[cfg(test)]
 mod mouse_tests {
     use super::*;
+    #[test]
+    fn cursor_shape_follows_vt100_without_replaying_unknown_sequences() {
+        let mut parser = Parser::new(dimension(3), dimension(12), 0);
+        parser.process(b"\x1b[6 q");
+        assert_eq!(cursor_style(parser.screen()), SetCursorStyle::SteadyBar);
+        parser.process(b"\x1b[99 q");
+        assert_eq!(cursor_style(parser.screen()), SetCursorStyle::SteadyBar);
+        parser.process(b"\x1b[2 q");
+        assert_eq!(cursor_style(parser.screen()), SetCursorStyle::SteadyBlock);
+        parser.process(b"\x1b[0 q");
+        assert_eq!(
+            cursor_style(parser.screen()),
+            SetCursorStyle::DefaultUserShape
+        );
+    }
+
     #[test]
     fn terminal_queries_are_answered_and_input_queue_is_bounded() {
         let mut parser =
