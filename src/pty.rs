@@ -28,6 +28,15 @@ struct CursorState {
     /// Answers to terminal queries (DSR/DA) that the child waits for.
     replies: Vec<u8>,
 }
+fn dimension(value: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(value).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
+fn screen_size(screen: &vt100::Screen) -> (u16, u16) {
+    let (rows, cols) = screen.size();
+    (rows.get(), cols.get())
+}
+
 impl Default for CursorState {
     fn default() -> Self {
         Self {
@@ -154,7 +163,7 @@ struct DragSelection {
 
 impl DragSelection {
     fn point(&self, mouse: MouseEvent) -> (u16, u16) {
-        let (rows, cols) = self.screen.size();
+        let (rows, cols) = screen_size(&self.screen);
         (
             mouse
                 .row
@@ -176,7 +185,7 @@ impl DragSelection {
         if row < start.0 || row > end.0 {
             return None;
         }
-        let (_, cols) = self.screen.size();
+        let (_, cols) = screen_size(&self.screen);
         let mut first = if row == start.0 { start.1 } else { 0 };
         let mut last = if row == end.0 {
             end.1.saturating_add(1).min(cols)
@@ -202,7 +211,7 @@ impl DragSelection {
     }
 
     fn text(&self) -> String {
-        let (rows, _) = self.screen.size();
+        let (rows, _) = screen_size(&self.screen);
         (0..rows)
             .filter_map(|row| {
                 let (start, end) = self.range(row)?;
@@ -407,7 +416,12 @@ impl PtyManager {
                 writer,
                 child,
                 output,
-                parser: Parser::new_with_callbacks(rows, cols, 2_000, CursorState::default()),
+                parser: Parser::new_with_callbacks(
+                    dimension(rows),
+                    dimension(cols),
+                    2_000,
+                    CursorState::default(),
+                ),
                 stopped: None,
             },
         );
@@ -604,21 +618,24 @@ impl PtyManager {
         let cols = area.width.saturating_sub(2).max(1);
         let rows = area.height.saturating_sub(2).max(1);
         if self.selection.as_ref().is_some_and(|selection| {
-            selection.screen.size() != (rows, cols)
+            screen_size(&selection.screen) != (rows, cols)
                 || selection.area.x != area.x.saturating_add(1)
                 || selection.area.y != area.y.saturating_add(1)
         }) {
             self.selection = None;
         }
         for session in self.sessions.values_mut() {
-            if session.parser.screen().size() != (rows, cols) {
+            if screen_size(session.parser.screen()) != (rows, cols) {
                 let _ = session.master.resize(PtySize {
                     rows,
                     cols,
                     pixel_width: 0,
                     pixel_height: 0,
                 });
-                session.parser.screen_mut().set_size(rows, cols);
+                session
+                    .parser
+                    .screen_mut()
+                    .set_size(dimension(rows), dimension(cols));
             }
         }
     }
@@ -756,7 +773,7 @@ impl PtyManager {
         let screen = selection
             .map(|selection| &selection.screen)
             .unwrap_or_else(|| session.parser.screen());
-        let (rows, cols) = screen.size();
+        let (rows, cols) = screen_size(screen);
         let mut lines = Vec::with_capacity(rows as usize + usize::from(session.stopped.is_some()));
         for row in 0..rows {
             let mut spans: Vec<Span<'static>> = Vec::new();
@@ -821,7 +838,7 @@ impl PtyManager {
 
 fn screen_output(source: &vt100::Screen) -> String {
     let mut screen = source.clone();
-    let (_, cols) = screen.size();
+    let (_, cols) = screen_size(&screen);
     screen.set_scrollback(usize::MAX);
     let history = screen.scrollback();
     let mut output = String::new();
@@ -1112,7 +1129,8 @@ mod mouse_tests {
     use super::*;
     #[test]
     fn terminal_queries_are_answered_and_input_queue_is_bounded() {
-        let mut parser = Parser::new_with_callbacks(10, 20, 0, CursorState::default());
+        let mut parser =
+            Parser::new_with_callbacks(dimension(10), dimension(20), 0, CursorState::default());
         parser.process(b"ab\x1b[6n\x1b[5n\x1b[c\x1b[?u");
         assert_eq!(
             parser.callbacks().replies,
@@ -1187,7 +1205,7 @@ mod keyboard_tests {
 
     #[test]
     fn mouse_selection_is_linewise_reversible_clamped_and_unicode_safe() {
-        let mut parser = Parser::new(3, 12, 0);
+        let mut parser = Parser::new(dimension(3), dimension(12), 0);
         parser.process("alpha\r\nbeta\r\n界яend".as_bytes());
         let mut selection = DragSelection {
             id: "chat".to_owned(),
@@ -1216,7 +1234,7 @@ mod keyboard_tests {
 
     #[test]
     fn output_snapshot_includes_scrollback_and_screen_without_ansi_or_mutation() {
-        let mut parser = Parser::new(3, 30, 2000);
+        let mut parser = Parser::new(dimension(3), dimension(30), 2000);
         parser.process(b"\x1b[31mfirst\x1b[0m\r\nsecond\r\nthird\r\nfourth");
         parser.screen_mut().set_scrollback(1);
         let output = screen_output(parser.screen());
