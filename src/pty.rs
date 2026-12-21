@@ -19,12 +19,48 @@ struct ManagedSession {
     writer: InputWriter,
     child: Box<dyn Child + Send + Sync>,
     output: Receiver<Vec<u8>>,
+    remainder: Vec<u8>,
     parser: Parser<CursorState>,
     stopped: Option<String>,
 }
 
+// Keep only visible cells. Cloning the parser screen also copies 2,000 history rows.
+#[derive(Clone)]
+struct Viewport {
+    size: (u16, u16),
+    cells: Vec<Option<vt100::Cell>>,
+    cursor: Option<(u16, u16)>,
+    style: SetCursorStyle,
+}
+
+impl Viewport {
+    fn capture(screen: &vt100::Screen) -> Self {
+        let (rows, cols) = screen_size(screen);
+        let mut cells = Vec::with_capacity(usize::from(rows) * usize::from(cols));
+        for row in 0..rows {
+            for col in 0..cols {
+                cells.push(screen.cell(row, col).cloned());
+            }
+        }
+        Self {
+            size: (rows, cols),
+            cells,
+            cursor: (!screen.hide_cursor() && screen.scrollback() == 0)
+                .then(|| screen.cursor_position()),
+            style: cursor_style(screen),
+        }
+    }
+
+    fn cell(&self, row: u16, col: u16) -> Option<&vt100::Cell> {
+        self.cells
+            .get(usize::from(row) * usize::from(self.size.1) + usize::from(col))
+            .and_then(Option::as_ref)
+    }
+}
+
 #[derive(Default)]
 struct CursorState {
+    pending: Option<(std::time::Instant, Viewport)>,
     /// Answers to terminal queries (DSR/DA) that the child waits for.
     replies: Vec<u8>,
 }
@@ -60,6 +96,15 @@ impl vt100::Callbacks for CursorState {
         params: &[&[u16]],
         command: char,
     ) {
+        if first == Some(b'?') && second.is_none() && params.iter().any(|p| matches!(*p, [2026])) {
+            match command {
+                'h' if self.pending.is_none() => {
+                    self.pending = Some((std::time::Instant::now(), Viewport::capture(screen)));
+                }
+                'l' => self.pending = None,
+                _ => {}
+            }
+        }
         if first.is_none() && second.is_none() && self.replies.len() < 1024 {
             let param = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
             match (command, param) {
@@ -140,7 +185,7 @@ pub struct PtyManager {
 
 struct DragSelection {
     id: String,
-    screen: vt100::Screen,
+    screen: Viewport,
     area: Rect,
     start: (u16, u16),
     end: (u16, u16),
@@ -149,7 +194,7 @@ struct DragSelection {
 
 impl DragSelection {
     fn point(&self, mouse: MouseEvent) -> (u16, u16) {
-        let (rows, cols) = screen_size(&self.screen);
+        let (rows, cols) = self.screen.size;
         (
             mouse
                 .row
@@ -171,7 +216,7 @@ impl DragSelection {
         if row < start.0 || row > end.0 {
             return None;
         }
-        let (_, cols) = screen_size(&self.screen);
+        let (_, cols) = self.screen.size;
         let mut first = if row == start.0 { start.1 } else { 0 };
         let mut last = if row == end.0 {
             end.1.saturating_add(1).min(cols)
@@ -197,16 +242,26 @@ impl DragSelection {
     }
 
     fn text(&self) -> String {
-        let (rows, _) = screen_size(&self.screen);
+        let (rows, _) = self.screen.size;
         (0..rows)
             .filter_map(|row| {
                 let (start, end) = self.range(row)?;
-                Some(
-                    self.screen
-                        .rows(start, end - start)
-                        .nth(usize::from(row))
-                        .unwrap_or_default(),
-                )
+                let mut text = String::new();
+                let mut next = start;
+                for col in start..end {
+                    let Some(cell) = self.screen.cell(row, col) else {
+                        continue;
+                    };
+                    if cell.has_contents() && !cell.is_wide_continuation() {
+                        text.extend(std::iter::repeat_n(
+                            ' ',
+                            usize::from(col.saturating_sub(next)),
+                        ));
+                        text.push_str(cell.contents());
+                        next = col + if cell.is_wide() { 2 } else { 1 };
+                    }
+                }
+                Some(text)
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -402,6 +457,7 @@ impl PtyManager {
                 writer,
                 child,
                 output,
+                remainder: Vec::new(),
                 parser: Parser::new_with_callbacks(
                     dimension(rows),
                     dimension(cols),
@@ -450,6 +506,9 @@ impl PtyManager {
 
     pub fn active_cursor(&self) -> Option<(u16, u16)> {
         let session = self.active.as_ref().and_then(|id| self.sessions.get(id))?;
+        if let Some((_, frame)) = &session.parser.callbacks().pending {
+            return frame.cursor;
+        }
         let screen = session.parser.screen();
         if screen.hide_cursor() || screen.scrollback() > 0 {
             None
@@ -462,7 +521,12 @@ impl PtyManager {
         self.active
             .as_ref()
             .and_then(|id| self.sessions.get(id))
-            .map(|session| cursor_style(session.parser.screen()))
+            .map(|session| {
+                session.parser.callbacks().pending.as_ref().map_or_else(
+                    || cursor_style(session.parser.screen()),
+                    |(_, frame)| frame.style,
+                )
+            })
             .unwrap_or(SetCursorStyle::DefaultUserShape)
     }
 
@@ -550,13 +614,37 @@ impl PtyManager {
                     active_busy |= is_active;
                     break;
                 }
-                let Ok(bytes) = session.output.try_recv() else {
-                    break;
+                let bytes = if session.remainder.is_empty() {
+                    let Ok(bytes) = session.output.try_recv() else {
+                        break;
+                    };
+                    bytes
+                } else {
+                    std::mem::take(&mut session.remainder)
                 };
-                session.parser.process(&bytes);
-                processed = true;
+                // A single read can contain many DECSETs. Check the budget after
+                // possible frame starts without interpreting escape sequences here.
+                let mut consumed = 0;
+                for chunk in bytes.split_inclusive(|byte| *byte == b'h') {
+                    session.parser.process(chunk);
+                    consumed += chunk.len();
+                    if consumed < bytes.len() && std::time::Instant::now() >= session_deadline {
+                        session.remainder = bytes[consumed..].to_vec();
+                        break;
+                    }
+                }
+                processed |= is_active;
             }
-            let replies = std::mem::take(&mut session.parser.callbacks_mut().replies);
+            let state = session.parser.callbacks_mut();
+            if state
+                .pending
+                .as_ref()
+                .is_some_and(|(start, _)| start.elapsed() >= std::time::Duration::from_millis(150))
+            {
+                state.pending = None;
+                processed |= is_active;
+            }
+            let replies = std::mem::take(&mut state.replies);
             if !replies.is_empty() {
                 let _ = session.writer.send(&replies);
             }
@@ -575,7 +663,7 @@ impl PtyManager {
         completed
     }
 
-    /// True once if any child output was parsed since the last call (screen may differ).
+    /// True once if active child output was parsed since the last call (screen may differ).
     pub fn take_fresh_output(&mut self) -> bool {
         std::mem::take(&mut self.fresh)
     }
@@ -604,7 +692,7 @@ impl PtyManager {
         let cols = area.width.saturating_sub(2).max(1);
         let rows = area.height.saturating_sub(2).max(1);
         if self.selection.as_ref().is_some_and(|selection| {
-            screen_size(&selection.screen) != (rows, cols)
+            selection.screen.size != (rows, cols)
                 || selection.area.x != area.x.saturating_add(1)
                 || selection.area.y != area.y.saturating_add(1)
         }) {
@@ -612,6 +700,7 @@ impl PtyManager {
         }
         for session in self.sessions.values_mut() {
             if screen_size(session.parser.screen()) != (rows, cols) {
+                session.parser.callbacks_mut().pending = None;
                 let _ = session.master.resize(PtySize {
                     rows,
                     cols,
@@ -701,7 +790,7 @@ impl PtyManager {
                 let point = (mouse.row - inner.y, mouse.column - inner.x);
                 self.selection = Some(DragSelection {
                     id: self.active.clone().unwrap(),
-                    screen: session.parser.screen().clone(),
+                    screen: selection_viewport(&session.parser),
                     area: inner,
                     start: point,
                     end: point,
@@ -756,15 +845,23 @@ impl PtyManager {
             .selection
             .as_ref()
             .filter(|selection| self.active.as_deref() == Some(&selection.id));
-        let screen = selection
-            .map(|selection| &selection.screen)
-            .unwrap_or_else(|| session.parser.screen());
-        let (rows, cols) = screen_size(screen);
+        let snapshot = selection.map(|selection| &selection.screen).or_else(|| {
+            session
+                .parser
+                .callbacks()
+                .pending
+                .as_ref()
+                .map(|(_, frame)| frame)
+        });
+        let screen = session.parser.screen();
+        let (rows, cols) = snapshot.map_or_else(|| screen_size(screen), |frame| frame.size);
         let mut lines = Vec::with_capacity(rows as usize + usize::from(session.stopped.is_some()));
         for row in 0..rows {
             let mut spans: Vec<Span<'static>> = Vec::new();
             for col in 0..cols {
-                let Some(cell) = screen.cell(row, col) else {
+                let Some(cell) =
+                    snapshot.map_or_else(|| screen.cell(row, col), |frame| frame.cell(row, col))
+                else {
                     continue;
                 };
                 if cell.is_wide_continuation() {
@@ -820,6 +917,13 @@ impl PtyManager {
         }
         lines
     }
+}
+
+fn selection_viewport(parser: &Parser<CursorState>) -> Viewport {
+    parser.callbacks().pending.as_ref().map_or_else(
+        || Viewport::capture(parser.screen()),
+        |(_, frame)| frame.clone(),
+    )
 }
 
 fn screen_output(source: &vt100::Screen) -> String {
@@ -1207,11 +1311,14 @@ mod keyboard_tests {
 
     #[test]
     fn mouse_selection_is_linewise_reversible_clamped_and_unicode_safe() {
-        let mut parser = Parser::new(dimension(3), dimension(12), 0);
+        let mut parser =
+            Parser::new_with_callbacks(dimension(3), dimension(12), 0, CursorState::default());
         parser.process("alpha\r\nbeta\r\n界яend".as_bytes());
+        parser.process(b"\x1b[?2026h\x1b[2J\x1b[HHIDDEN");
+        assert!(parser.screen().contents().contains("HIDDEN"));
         let mut selection = DragSelection {
             id: "chat".to_owned(),
-            screen: parser.screen().clone(),
+            screen: selection_viewport(&parser),
             area: Rect::new(50, 10, 12, 3),
             start: (0, 2),
             end: (1, 1),

@@ -57,6 +57,11 @@ older TUI-local override. Local titles otherwise stay in the TUI configuration.
 
 ## Input and selection
 
+Only active PTY output requests an immediate repaint. Queued keys share a frame
+for up to 16 ms. DEC mode 2026 holds the last visible viewport and cursor
+while the child repaints. Other panels and input continue, with a 150 ms fallback
+for a missing end marker. The outer synchronized update wraps only the draw.
+
 Exact Alt shortcuts belong to the TUI; modified native CLI keys are encoded for
 the PTY. Keyboard enhancement and paste/mouse modes are restored on exit.
 Each vt100 screen tracks the child PTY’s DECSCUSR cursor shape.
