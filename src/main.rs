@@ -75,7 +75,8 @@ fn main() -> io::Result<()> {
     let notifier = events::Notifier::new();
     let mut last_history_refresh = Instant::now();
     let mut mouse_layout = ui::MouseLayout::default();
-    let mut force_draw = true;
+    let mut redraw = true;
+    let mut key_pending = false;
     let mut last_draw = Instant::now();
     while !app.should_quit {
         output_viewer.drain_output();
@@ -241,9 +242,15 @@ fn main() -> io::Result<()> {
         let fresh = processes.take_fresh_output()
             | output_viewer.take_fresh_output()
             | notes.take_fresh_output();
-        // Redraw only when something may have changed; a slow tick covers timers and status text.
-        if force_draw || fresh || completed || last_draw.elapsed() >= Duration::from_millis(250) {
-            force_draw = false;
+        // Keep dirty state until the frame is published. Drain queued keys without
+        // paying for a full draw per key, but keep rendering during sustained input.
+        redraw |= fresh || completed || last_draw.elapsed() >= Duration::from_millis(250);
+        let batching = redraw
+            && key_pending
+            && last_draw.elapsed() < Duration::from_millis(16)
+            && event::poll(Duration::ZERO)?;
+        if redraw && !batching {
+            redraw = false;
             last_draw = Instant::now();
             let chat_lines = processes.active_lines();
             let cursor = processes.active_cursor();
@@ -297,8 +304,9 @@ fn main() -> io::Result<()> {
             Duration::from_millis(16)
         };
         if event::poll(idle)? {
-            force_draw = true;
+            redraw = true;
             let mut input = event::read()?;
+            key_pending = matches!(input, Event::Key(_));
             // Desktop layout switching can also arrive through enhanced keyboard input.
             if matches!(&input, Event::Key(key) if key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::SUPER)
             {

@@ -100,3 +100,51 @@ while True:
   print(f'PASS: background flood, {len(observed)}/60 active frames, p95 {delays[int(len(delays)*.95)]*1000:.0f} ms')
   tui.send(b'\x1bq');tui.finish()
  finally:tui.cleanup()
+
+# A child can split a synchronized repaint across multiple PTY reads.
+with tempfile.TemporaryDirectory(prefix='tui-repaint-') as directory:
+    root = Path(directory)
+    for folder in ('home', 'config', 'bin', 'project'):
+        (root / folder).mkdir()
+    config = root / 'config/claude-code-tui/config.json'
+    config.parent.mkdir()
+    config.write_text(json.dumps({'projects': [str(root / 'project')]}))
+    fake = root / 'bin/claude'
+    fake.write_text(r'''#!/usr/bin/python3
+import os, time, tty
+tty.setraw(0)
+os.write(1, b'BURST_READY')
+data = b''
+while len(data) < 200:
+    data += os.read(0, 4096)
+assert data == b'x' * 200
+os.write(1, b'\x1b[?2026h\x1b[2J\x1b[HZZZZZZZ')
+for _ in range(12):
+    time.sleep(.045)
+    os.write(1, b'\x1b[HFINISHED_FRAME\x1b[?2026l\x1b[?2026h\x1b[2J\x1b[HZZZZZZZ')
+os.write(1, b'\x1b[2J\x1b[HCOMPLETE\x1b[?2026l')
+os.read(0, 1)
+os.write(1, b'\x1b[?2026h\x1b[2J\x1b[HRECOVERED')
+while True: os.read(0, 4096)
+''')
+    fake.chmod(0o755)
+    env = dict(os.environ, HOME=str(root/'home'), XDG_CONFIG_HOME=str(root/'config'),
+               PATH=str(root/'bin'), TERM='xterm-256color')
+    tui = Tui(env)
+    try:
+        tui.send(b'n\r')
+        tui.wait(lambda: 'BURST_READY' in tui.text())
+        start = len(tui.data)
+        tui.send(b'x' * 200)
+        tui.wait(lambda: 'COMPLETE' in '\n'.join(screen(tui)))
+        assert 'FINISHED_FRAME' in tui.text(), 'Skipped all adjacent synchronized frames'
+        draws = tui.data[start:].count(b'\x1b[?2026h')
+        assert draws < 100 and 'ZZZZZZZ' not in tui.text(), (
+            f'{draws} draws for 200 keys, partial visible: {"ZZZZZZZ" in tui.text()}')
+        tui.send(b'y')
+        tui.wait(lambda: 'RECOVERED' in '\n'.join(screen(tui)))
+        tui.send(b'\x1bq')
+        tui.finish()
+        print(f'PASS: {draws} draws for 200 keys, atomic repaint and missing-end recovery')
+    finally:
+        tui.cleanup()

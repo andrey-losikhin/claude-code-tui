@@ -20,6 +20,7 @@ switch between running sessions, and edit per-chat Markdown notes in Neovim.
 
 - Collapsible project groups, search, pinned chats and local renaming.
 - Live titles from Claude's `/rename`, including already open sessions.
+- Bursts of typing share redraws. The TUI waits up to 150 ms for Claude to finish a synchronized repaint.
 - Multiple independent Claude PTYs; switching keeps other sessions running.
 - New-chat directory picker with a filesystem browser starting at `$HOME`.
 - Neovim notes below the chat, stored as ordinary Markdown in a knowledge base.

@@ -11,6 +11,7 @@ format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Coalesce redraws during keyboard bursts and honor synchronized Claude output across PTY reads.
 - Heavy chats no longer look frozen or flicker: larger PTY parsing budget, no idle
   wait while output is queued, and each redraw is wrapped in synchronized update.
 - PTY input is written on a dedicated thread, so a child that stops reading cannot
