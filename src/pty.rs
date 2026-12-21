@@ -272,6 +272,13 @@ impl PtyManager {
         }
         let mut command = CommandBuilder::new("nvim");
         command.cwd(cwd);
+        // Russian is added only when its dictionary is installed: otherwise Neovim
+        // would ask to download it inside the note pane.
+        command.arg("-c");
+        command.arg(
+            "setlocal spell spelllang=en | \
+             if globpath(&rtp, 'spell/ru.utf-8.spl') !=# '' | setlocal spelllang=ru,en | endif",
+        );
         command.arg("--");
         command.arg(file);
         self.spawn_session(id.to_owned(), "Заметка".to_owned(), cwd, command, size)?;
