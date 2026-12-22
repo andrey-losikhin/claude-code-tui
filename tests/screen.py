@@ -5,6 +5,7 @@ def screen(tui):
     cells=[[' ']*150 for _ in range(40)]
     row=col=0
     data=tui.data.decode(errors='replace')
+    data=re.sub(r'\x1b\](?:12;#[0-9A-Fa-f]{6}|112)\x1b\\', '', data)
     index=0
     while index<len(data):
         c=data[index]
