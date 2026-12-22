@@ -5,6 +5,7 @@ mod config;
 mod events;
 mod new_chat;
 mod notes;
+mod project;
 mod pty;
 mod saved_workspaces;
 mod search;
@@ -26,9 +27,11 @@ use std::time::{Duration, Instant};
 
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "--tui-hook") {
+    if let Some(mode) = args.next()
+        && (mode == "--tui-hook" || mode == "--tui-usage")
+    {
         if let Some(path) = args.next() {
-            events::emit_hook(std::path::Path::new(&path));
+            events::emit_hook(std::path::Path::new(&path), mode == "--tui-usage");
         }
         return Ok(());
     }
@@ -62,6 +65,7 @@ fn main() -> io::Result<()> {
     let mut notes = notes::NotesManager::default();
     let mut workspace_manager = saved_workspaces::Manager::default();
     let mut output_viewer = pty::PtyManager::default();
+    let mut tools = pty::PtyManager::default();
     let mut output_snapshot: Option<OutputSnapshot> = None;
     let mut chat_selection_enabled = true;
     let mut last_cursor_style = None;
@@ -78,8 +82,27 @@ fn main() -> io::Result<()> {
     let mut redraw = true;
     let mut key_pending = false;
     let mut last_draw = Instant::now();
+    let ui = std::thread::current();
+    let (tx, rx) = std::sync::mpsc::sync_channel(256);
+    std::thread::spawn(move || {
+        loop {
+            let input = event::read();
+            let failed = input.is_err();
+            if tx.send(input).is_err() {
+                break;
+            }
+            ui.unpark();
+            if failed {
+                break;
+            }
+        }
+    });
+    let mut inputs = None;
+    let mut perf = project::Performance::default();
     while !app.should_quit {
-        output_viewer.drain_output();
+        redraw |= tools.drain_output();
+        tools.remove_stopped();
+        redraw |= output_viewer.drain_output();
         output_viewer.remove_stopped();
         if output_viewer.active_id().is_none() {
             drop(output_snapshot.take());
@@ -88,16 +111,18 @@ fn main() -> io::Result<()> {
         if let Some(bridge) = &bridge {
             for event in bridge.drain() {
                 if processes.is_running(&event.session_id) {
+                    redraw = true;
                     let visible = processes.active_id() == Some(event.session_id.as_str())
                         && app.focused_panel == FocusPanel::Dialogue
                         && !app.help_visible
                         && !app.input_active()
                         && app.popup.is_none()
+                        && tools.active_id().is_none()
                         && output_viewer.active_id().is_none();
                     let id = event.session_id.clone();
                     if app.activity.apply(event, visible) {
                         let (desktop, sound) = app.notification_settings();
-                        notifier.notify(desktop, sound);
+                        notifier.notify(desktop, sound, app.activity.states[&id]);
                         app.status = format!(
                             "{} · {}",
                             app.display_title_for_id(&id),
@@ -111,6 +136,7 @@ fn main() -> io::Result<()> {
             && !app.input_active()
             && !app.help_visible
             && app.popup.is_none()
+            && tools.active_id().is_none()
             && output_viewer.active_id().is_none()
             && let Some(id) = processes.active_id()
         {
@@ -120,6 +146,7 @@ fn main() -> io::Result<()> {
             .active_id()
             .is_some_and(|id| !processes.is_running(id));
         processes.remove_stopped();
+        app.activity.retain_running(|id| processes.is_running(id));
         if active_finished && !notes.exit_requested {
             app.focus_projects();
             app.selected_session = None;
@@ -131,8 +158,7 @@ fn main() -> io::Result<()> {
             app.sync_live_sessions(&processes.open_sessions());
             last_history_refresh = Instant::now();
         }
-        app.poll_history(&processes.open_sessions());
-        processes.sync_titles(|id| app.title_for_id(id).map(str::to_owned));
+        redraw |= app.poll_history(&processes);
         workspace_manager.cancel_if_needed(&notes);
         if notes.sync(processes.active_id()) {
             if !workspace_manager.finish(
@@ -220,6 +246,7 @@ fn main() -> io::Result<()> {
         }
         let current_chat = processes.active_id().map(str::to_owned);
         if current_chat != tracked_chat {
+            app.agent_scroll = 0;
             selected_fragment = None;
             if tracked_chat.is_some() {
                 previous_chat = tracked_chat.take();
@@ -229,36 +256,81 @@ fn main() -> io::Result<()> {
         let terminal_size = terminal.size()?;
         let bounds = ratatui::layout::Rect::new(0, 0, terminal_size.width, terminal_size.height);
         output_viewer.resize(bounds);
+        tools.resize(bounds);
+        if app.layout().project_visible {
+            redraw |= app.project.update(processes.active_project_path());
+        }
+        if app.layout().monitor_visible {
+            perf.update(&mut app.performance);
+        } else {
+            app.performance.clear();
+        }
         let (chat_area, note_area) = ui::configured_dialog_areas(
             bounds,
             notes.is_visible() && !app.maximized,
             &app.layout(),
         );
+        // Consume queued picker keys (especially Esc) before accepting a Git result.
+        if inputs.is_none() {
+            inputs = rx.try_recv().ok();
+        }
+        if inputs.is_none()
+            && let Some(dialog) = &mut app.new_chat_dialog
+            && let Some(rx) = &dialog.worktree
+            && let Ok(result) = rx.try_recv()
+        {
+            dialog.worktree = None;
+            redraw = true;
+            match result {
+                Ok(project_path) => {
+                    dialog.projects.insert(0, project_path.clone());
+                    dialog.selected = 0;
+                    start_cli_action(
+                        AppAction::NewChat {
+                            project_path,
+                            model: app.current_model(),
+                        },
+                        &mut processes,
+                        &mut app,
+                        chat_area,
+                    )?;
+                }
+                Err(e) => dialog.error = Some(e.to_string()),
+            }
+        }
         processes.resize(chat_area);
         if let Some(area) = note_area {
             notes.resize(area);
         }
-        let open_sessions = processes.open_sessions();
         let fresh = processes.take_fresh_output()
+            | tools.take_fresh_output()
             | output_viewer.take_fresh_output()
             | notes.take_fresh_output();
         // Keep dirty state until the frame is published. Drain queued keys without
         // paying for a full draw per key, but keep rendering during sustained input.
-        redraw |= fresh || completed || last_draw.elapsed() >= Duration::from_millis(250);
+        let refresh_ms = if app.popup.is_some() || notes.exit_requested {
+            250
+        } else {
+            1000
+        };
+        redraw |= fresh || completed || last_draw.elapsed() >= Duration::from_millis(refresh_ms);
         let batching = redraw
             && key_pending
             && last_draw.elapsed() < Duration::from_millis(16)
-            && event::poll(Duration::ZERO)?;
+            && inputs.is_some();
         if redraw && !batching {
             redraw = false;
             last_draw = Instant::now();
-            let chat_lines = processes.active_lines();
-            let cursor = processes.active_cursor();
+            perf.frames += 1;
+            processes.sync_titles(|id| app.title_for_id(id).map(str::to_owned));
             crossterm::queue!(io::stdout(), crossterm::terminal::BeginSynchronizedUpdate)?;
             terminal.draw(|frame| {
+                let output_viewer = if tools.active_id().is_some() { &tools } else { &output_viewer };
                 if output_viewer.active_id().is_some() {
                     let block = ratatui::widgets::Block::bordered()
-                        .title("2 · Вывод активного чата · :q / Alt+B вернуться");
+                        .title(if tools.active_id()==Some("file") { "Файл · :wq сохранить · :q закрыть" } else if tools.active_id().is_some() {
+                            "Проект · Alt+P скрыть · Пробел → 1 файлы · 2 Git · 3 diff · 4 тест · 5 shell · 6 worktree · 7 staged · 8 создать · :qa назад"
+                        } else { "2 · Вывод активного чата · :q / Alt+B вернуться" });
                     frame.render_widget(
                         ratatui::widgets::Paragraph::new(output_viewer.active_lines()).block(block),
                         bounds,
@@ -272,17 +344,19 @@ fn main() -> io::Result<()> {
                     frame,
                     &mut app,
                     theme,
-                    &chat_lines,
-                    &open_sessions,
+                    &processes.active_lines(),
+                    &processes.open_sessions(),
                     processes.active_title(),
-                    cursor,
+                    processes.active_cursor(),
                     &notes,
                 );
             })?;
             crossterm::execute!(io::stdout(), crossterm::terminal::EndSynchronizedUpdate)?;
         }
 
-        let cursor_style = if app.popup.is_some() || app.help_visible || app.input_active() {
+        let cursor_style = if tools.active_id().is_some() {
+            tools.active_cursor_style()
+        } else if app.popup.is_some() || app.help_visible || app.input_active() {
             SetCursorStyle::DefaultUserShape
         } else if output_viewer.active_id().is_some() {
             output_viewer.active_cursor_style()
@@ -298,15 +372,41 @@ fn main() -> io::Result<()> {
             last_cursor_style = Some(cursor_style);
         }
 
-        let idle = if processes.has_backlog() {
-            Duration::ZERO
-        } else {
-            Duration::from_millis(16)
-        };
-        if event::poll(idle)? {
+        if inputs.is_none()
+            && !processes.has_backlog()
+            && !output_viewer.has_backlog()
+            && !tools.has_backlog()
+        {
+            // Periodic fallback for socket hooks, history and synchronized frame expiry.
+            std::thread::park_timeout(Duration::from_millis(50));
+        }
+        if let Some(input) = inputs.take().or_else(|| rx.try_recv().ok()) {
             redraw = true;
-            let mut input = event::read()?;
+            let mut input = input?;
+            if app
+                .new_chat_dialog
+                .as_ref()
+                .is_some_and(|d| d.worktree.is_some())
+            {
+                if matches!(input,Event::Key(k) if k.code==KeyCode::Esc && k.kind==KeyEventKind::Press)
+                {
+                    app.new_chat_dialog = None;
+                    app.status = "Git продолжает работу · проверьте git worktree list".into();
+                }
+                continue;
+            }
             key_pending = matches!(input, Event::Key(_));
+            if let Some(id) = tools.active_id() {
+                if id != "file"
+                    && matches!(input,Event::Key(k) if k.kind==KeyEventKind::Press && k.modifiers==KeyModifiers::ALT && matches!(k.code,KeyCode::Char(c) if app::App::shortcut_character(c)=='p'))
+                {
+                    tools.select_active(None);
+                    app.project.invalidate();
+                } else {
+                    forward_viewer(input, &mut tools, bounds, &mut app);
+                }
+                continue;
+            }
             // Desktop layout switching can also arrive through enhanced keyboard input.
             if matches!(&input, Event::Key(key) if key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::SUPER)
             {
@@ -539,8 +639,56 @@ fn main() -> io::Result<()> {
                     focus_numbered_panel(panel, &mut app, &processes, &mut notes, bounds);
                     continue;
                 }
+                if shortcut == 'w'
+                    && let Some(dialog) = &mut app.new_chat_dialog
+                {
+                    if key.kind == KeyEventKind::Press {
+                        dialog.start_worktree();
+                    }
+                    continue;
+                }
                 match shortcut {
+                    'y' => {
+                        if key.kind == KeyEventKind::Press {
+                            app.toggle_accent();
+                        }
+                        continue;
+                    }
+                    'g' => {
+                        app.toggle_project();
+                        continue;
+                    }
+                    'i' => {
+                        app.toggle_monitor();
+                        continue;
+                    }
+                    'p' => {
+                        if notes.exit_requested {
+                            app.status = "Сначала завершите работу с заметками".into();
+                            continue;
+                        }
+                        if let (Some(id), Some(project)) =
+                            (processes.active_id(), processes.active_project_path())
+                        {
+                            if tools.is_running(id) {
+                                tools.select_active(Some(id));
+                            } else if let Err(error) =
+                                tools.start_project(id, project, None, bounds)
+                            {
+                                app.status = format!("Не удалось открыть проект: {error}");
+                            }
+                        } else if let Some(id) = tools.running_ids().first() {
+                            tools.select_active(Some(id));
+                        } else {
+                            app.status = "Сначала откройте чат проекта".into();
+                        }
+                        continue;
+                    }
                     'o' => {
+                        if let Some(id) = tools.running_ids().first() {
+                            tools.select_active(Some(id));
+                            continue;
+                        }
                         notes.cancel_exit();
                         workspace_manager.cancel_pending();
                         workspace_manager.open(&mut app);
@@ -722,19 +870,7 @@ fn main() -> io::Result<()> {
                         continue;
                     }
                 }
-                let result = match input {
-                    Event::Key(key)
-                        if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
-                    {
-                        output_viewer.send_key(key)
-                    }
-                    Event::Paste(text) => output_viewer.send_paste(&text),
-                    Event::Mouse(mouse) => output_viewer.send_mouse(mouse, bounds),
-                    _ => Ok(()),
-                };
-                if let Err(error) = result {
-                    app.status = format!("Ошибка просмотра вывода: {error}");
-                }
+                forward_viewer(input, &mut output_viewer, bounds, &mut app);
                 continue;
             }
             if let Event::Paste(text) = &input {
@@ -758,6 +894,41 @@ fn main() -> io::Result<()> {
             }
             if let Event::Mouse(mouse) = input {
                 if !app.input_active() && !app.help_visible {
+                    if layout_drag.is_none() && mouse.column >= chat_area.right() {
+                        if mouse.column == chat_area.right()
+                            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                        {
+                            layout_drag = Some(3);
+                            continue;
+                        }
+                        if app.layout().project_visible {
+                            if let Some(file) = app.project.mouse(
+                                mouse.kind,
+                                mouse.column - chat_area.right(),
+                                mouse.row,
+                                bounds.height.saturating_sub(1),
+                            ) && let Some(root) = processes.active_project_path()
+                                && !notes.exit_requested
+                                && let Err(e) =
+                                    tools.start_project("file", root, Some(&file), bounds)
+                            {
+                                app.status = e.to_string();
+                            }
+                            continue;
+                        }
+                        if mouse.row >= chat_area.y {
+                            match mouse.kind {
+                                MouseEventKind::ScrollDown => {
+                                    app.agent_scroll = app.agent_scroll.saturating_add(1)
+                                }
+                                MouseEventKind::ScrollUp => {
+                                    app.agent_scroll = app.agent_scroll.saturating_sub(1)
+                                }
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         if !app.layout().sidebar_hidden
                             && (mouse.column == chat_area.x
@@ -796,7 +967,9 @@ fn main() -> io::Result<()> {
                                 | MouseEventKind::Up(MouseButton::Left)
                         )
                     {
-                        if divider == 0 {
+                        if divider == 3 {
+                            app.resize_right(bounds.width.saturating_sub(mouse.column));
+                        } else if divider == 0 {
                             app.resize_layout(
                                 Some(
                                     ((u32::from(mouse.column) * 100)
@@ -882,13 +1055,17 @@ fn main() -> io::Result<()> {
                     && app::App::shortcut_character(character) == 'q'
                 {
                     workspace_manager.cancel_pending();
-                    request_app_exit(&mut app, &mut notes);
+                    request_app_exit(&mut app, &mut notes, &mut tools);
                 } else if matches!(key.code, KeyCode::Char(character) if app::App::shortcut_character(character) == 'x')
                     && key.modifiers == KeyModifiers::ALT
                 {
                     app.cancel_input_modes();
                     app.help_visible = false;
                     notes.cancel_exit();
+                    if processes.active_id().is_some_and(|id| tools.is_running(id)) {
+                        app.status = "Закройте проект через Alt+P и :qa".into();
+                        continue;
+                    }
                     match processes.close_active() {
                         Ok(Some(_)) => {
                             app.sync_live_sessions(&processes.open_sessions());
@@ -944,7 +1121,8 @@ fn main() -> io::Result<()> {
                     notes.cancel_exit();
                     app.begin_new_chat(
                         processes.active_project_path(),
-                        open_sessions
+                        processes
+                            .open_sessions()
                             .iter()
                             .map(|session| session.project_path.clone())
                             .collect(),
@@ -1012,7 +1190,7 @@ fn main() -> io::Result<()> {
                     start_cli_action(action, &mut processes, &mut app, chat_area)?;
                 }
                 if app.should_quit {
-                    request_app_exit(&mut app, &mut notes);
+                    request_app_exit(&mut app, &mut notes, &mut tools);
                 }
             }
         }
@@ -1187,7 +1365,16 @@ fn handle_mouse(
     Ok(())
 }
 
-fn request_app_exit(app: &mut app::App, notes: &mut notes::NotesManager) {
+fn request_app_exit(
+    app: &mut app::App,
+    notes: &mut notes::NotesManager,
+    tools: &mut pty::PtyManager,
+) {
+    if let Some(id) = tools.running_ids().first() {
+        app.should_quit = false;
+        tools.select_active(Some(id));
+        return;
+    }
     app.cancel_input_modes();
     app.help_visible = false;
     match notes.request_exit() {
@@ -1380,6 +1567,25 @@ fn start_cli_action(
         }
     }
     Ok(())
+}
+
+fn forward_viewer(
+    input: Event,
+    output_viewer: &mut pty::PtyManager,
+    bounds: ratatui::layout::Rect,
+    app: &mut app::App,
+) {
+    let result = match input {
+        Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+            output_viewer.send_key(key)
+        }
+        Event::Paste(text) => output_viewer.send_paste(&text),
+        Event::Mouse(mouse) => output_viewer.send_mouse(mouse, bounds),
+        _ => Ok(()),
+    };
+    if let Err(error) = result {
+        app.status = format!("Ошибка просмотра вывода: {error}");
+    }
 }
 
 #[cfg(test)]

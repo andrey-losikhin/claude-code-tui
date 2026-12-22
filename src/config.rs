@@ -13,6 +13,9 @@ pub struct LayoutConfig {
     pub projects_percent: u16,
     #[serde(default)]
     pub sidebar_hidden: bool,
+    pub monitor_visible: bool,
+    pub project_visible: bool,
+    pub right_width: u16,
 }
 impl Default for LayoutConfig {
     fn default() -> Self {
@@ -21,11 +24,16 @@ impl Default for LayoutConfig {
             chat_percent: 55,
             projects_percent: 0,
             sidebar_hidden: false,
+            monitor_visible: false,
+            project_visible: false,
+            right_width: 32,
         }
     }
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UserConfig {
+    #[serde(default)]
+    pub orange_accent: bool,
     #[serde(default)]
     pub workspaces: Vec<crate::saved_workspaces::Snapshot>,
     #[serde(default)]

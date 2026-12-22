@@ -33,9 +33,10 @@ switch between running sessions, and edit per-chat Markdown notes in Neovim.
 - Drag-to-resize panels, saved proportions, sidebar toggle and maximized chat.
 - Desktop-menu installation for Ghostty or Kitty.
 
-The TUI does not call Anthropic's API or store account tokens. Account limits and
-model state shown by Claude itself remain inside its CLI; there is no separate
-quota panel because a reliable public source has not been integrated.
+The TUI does not call Anthropic's API or store account tokens. The chat border shows elapsed prompt time and up to three active agents from CLI hooks.
+Run `CCT_USAGE=1 claude-code-tui` to show the active model, session reasoning effort, context and five-hour and weekly
+usage when provided. This replaces the CLI statusLine for these sessions only.
+Leave it unset to keep your own statusLine. Reset dates and times use the local time zone when provided by the CLI. Missing values in the sidebar appear as —.
 
 ## Requirements
 
@@ -103,6 +104,10 @@ existing terminal/window-manager bindings can still intercept them.
 | `Alt+A` / `Alt+Ф` | Toggle sound notifications (off by default) |
 | `Alt+X` / `Alt+Ч` | Stop only the active Claude session and return to projects |
 | `Alt+M` / `Alt+Ь` | Create/show/hide the active chat's Neovim note |
+| `Alt+Y` / `Alt+Н` | Toggle orange accents or restore the terminal palette. The choice is saved. |
+| `Alt+I` / `Alt+Ш` | Toggle the agents sidebar. With `CCT_USAGE=1`, limits appear above Projects independently when space permits. |
+| `Alt+G` / `Alt+П` | Files and Git in the right sidebar |
+| `Alt+P` / `Alt+З` | Project tools in Neovim (active chat) |
 | `Alt+B` / `Alt+И` | View only the active chat's output in Neovim |
 | `Alt+V` / `Alt+М` | Alias for output viewing if the terminal passes it through |
 | `Alt+C` / `Alt+С` | Toggle TUI selection versus forwarding drags to CLI/Neovim |
@@ -122,7 +127,7 @@ continues to scroll with arrows or the mouse wheel.
 Popups use typing to filter, `↑/↓` to select, `Enter` or a mouse click to open,
 `Esc` to cancel. Global keys remain available inside them. Drag the vertical
 sidebar border, the projects/open-chats border or the chat/note border to resize;
-proportions persist. Panel titles show numbers 1…4; use Alt with the number to focus a panel.
+proportions persist. A thick border and inverted heading mark the focused panel. Panel titles show numbers 1…4; use Alt with the number to focus a panel.
 The palette uses the same action registry as the shortcuts popup.
 
 Neovim cursor shapes follow its `guicursor` setting, including block/bar changes
@@ -194,6 +199,38 @@ If Kitty maps `Alt+V` to its own scrollback plugin, use `Alt+B`.
 `Ctrl+C` belongs to Claude and may only interrupt a request; use `Alt+X` to close
 its session. Modified CLI keys, including `Shift+Enter`, are preserved when the
 outer terminal reports the modifiers. Function keys are forwarded to the CLI.
+
+### Project tools
+
+Use Git tabs only in trusted repositories. Git can run configured filters.
+Alt+G toggles the right sidebar. Click Files to browse folders and open a
+file in Neovim (`:q` to return), Git for status, Diff for unstaged changes or
+Index for staged changes. Click again to refresh and scroll with the wheel.
+The panel shows up to 1000 directory entries or 4000 Git lines (256 KiB).
+Drag the left edge to save its width. Alt+I replaces it with the monitor and
+shows TUI frame rate, CPU and resident memory in the footer, excluding children.
+
+In the Alt+N list select a trusted Git repository root and press Alt+W to create
+a branch and sibling directory named `cct-<UUID>` from HEAD and start a chat
+there. Uncommitted edits stay in the original directory. Esc during creation
+leaves Git running without starting a chat. Check `git worktree list`.
+The branch and directory remain on disk. Enter starts a regular chat.
+
+Alt+P opens or hides a separate clean Neovim for each chat. Tabs, shells and
+tests keep running in the background. Other keys go to Neovim. Before closing
+the chat or switching workspaces, save with `:wa`, exit shells and use `:qa`.
+Alt+O and Alt+Q bring back remaining project editors one at a time.
+
+In normal mode press Space followed by a digit. Use `Space 1` for the file tree (Enter opens a file), `Space 2` for Git status,
+`Space 3` for unstaged diff and `Space 7` for staged diff. `Space 4` opens a command prompt for tests
+(e.g. `cargo test`, then Enter). `Space 5` starts a shell. Use `gt` / `gT` between tabs
+and Ctrl+\ then Ctrl+N to leave terminal input. Commands use Neovim's
+`:terminal` syntax. Run commands only in trusted projects.
+
+`Space 6` lists worktrees. `Space 8` prepares `git worktree add -- ` for a new path. Enter
+a path such as `../topic` and press Enter to create it, or Esc to cancel.
+After `:qa`, select that folder in Alt+N for a separate chat. Worktrees remain
+on disk. Saved workspaces retain the TUI layout, not Neovim tabs or shell jobs.
 
 ## Troubleshooting
 

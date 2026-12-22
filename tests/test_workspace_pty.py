@@ -23,7 +23,7 @@ id = next(a.split('=',1)[1] for a in sys.argv if a.startswith(('--session-id=', 
 settings = json.loads(sys.argv[sys.argv.index('--settings')+1])
 command = shlex.split(settings['hooks']['Stop'][0]['hooks'][0]['command'])
 assert set(settings)=={'hooks'}
-assert set(settings['hooks'])=={'SessionStart','UserPromptSubmit','PreToolUse','PermissionRequest','PostToolUse','PostToolUseFailure','Notification','Stop','StopFailure'}
+assert set(settings['hooks'])=={'SessionStart','SubagentStart','SubagentStop','Interrupt','UserPromptSubmit','PreToolUse','PermissionRequest','PostToolUse','PostToolUseFailure','Notification','Stop','StopFailure'}
 def emit(event):
     payload = {'session_id':id, 'hook_event_name':event, 'prompt_id':'p1', 'prompt':'DO NOT STORE PROMPT'}
     subprocess.run(command, input=json.dumps(payload).encode(), check=True)
@@ -62,7 +62,7 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
     clipboard = root/'bin/wl-copy'
     clipboard.write_text('#!/usr/bin/python3\nimport sys\nsys.stdin.buffer.read()\n')
     clipboard.chmod(0o755)
-    env = dict(os.environ, HOME=str(root/'home'), XDG_CONFIG_HOME=str(root/'config'),
+    env = dict(os.environ, CCT_USAGE="0", HOME=str(root/'home'), XDG_CONFIG_HOME=str(root/'config'),
                XDG_DATA_HOME=str(root/'data'), PATH=str(root/'bin'), TERM='xterm-256color',
                LAUNCHES=str(launches), INPUTS=str(inputs), EDITORS=str(editor_log), TRIGGERS=str(triggers), NOTIFICATIONS=str(notification_log))
     tui = Tui(env)
@@ -122,7 +122,7 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
         tui.wait(lambda: json.loads(config.read_text())['layout']['sidebar_hidden'])
         tui.send(b'\x1bu')
         tui.send(b'\x1bd')
-        tui.wait(lambda: screen(tui)[0].startswith('┌2 · Claude Code') and 'Проекты' not in screen(tui)[0])
+        tui.wait(lambda: screen(tui)[0].startswith('┏2 · Claude Code') and 'Проекты' not in screen(tui)[0])
         tui.send(b'\x1bd')
         tui.wait(lambda: 'Проекты' in screen(tui)[0])
         # Create an unsaved nvim buffer, then append selection without overwriting it.

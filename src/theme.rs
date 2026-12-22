@@ -2,6 +2,8 @@ use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
+    orange: bool,
+    truecolor: bool,
     colors_enabled: bool,
     bright_colors_enabled: bool,
     light_background: Option<bool>,
@@ -31,14 +33,38 @@ impl Theme {
             .map(|value| value >= 7);
 
         Self {
+            orange: false,
+            truecolor: colorterm_has_color,
             colors_enabled,
             bright_colors_enabled,
             light_background,
         }
     }
 
+    pub fn with_orange(mut self, enabled: bool) -> Self {
+        self.orange = enabled && self.colors_enabled;
+        self
+    }
+
+    fn accent(self) -> Color {
+        match (self.truecolor, self.bright_colors_enabled) {
+            (true, _) => Color::Rgb(217, 119, 87),
+            (_, true) => Color::Indexed(173),
+            _ => Color::Yellow,
+        }
+    }
+
+    pub fn empty_bar(self) -> Style {
+        if self.colors_enabled {
+            Style::default().fg(Color::DarkGray)
+        } else {
+            Style::default().add_modifier(Modifier::DIM)
+        }
+    }
+
     pub fn project_heading(self) -> Style {
         let color = match (self.colors_enabled, self.light_background) {
+            _ if self.orange => self.accent(),
             (true, Some(true)) => Color::Blue,
             (true, Some(false)) if self.bright_colors_enabled => Color::LightCyan,
             (true, Some(false)) | (true, None) => Color::Cyan,
@@ -49,6 +75,7 @@ impl Theme {
 
     pub fn project_icon(self) -> Style {
         let color = match (self.colors_enabled, self.light_background) {
+            _ if self.orange => self.accent(),
             (true, Some(true)) => Color::Yellow,
             (true, Some(false)) if self.bright_colors_enabled => Color::LightYellow,
             (true, Some(false)) | (true, None) => Color::Yellow,
@@ -96,6 +123,7 @@ impl Theme {
 
     pub fn panel_border(self) -> Style {
         let color = match (self.colors_enabled, self.light_background) {
+            _ if self.orange => self.accent(),
             (true, Some(true)) if self.bright_colors_enabled => Color::DarkGray,
             (true, Some(true)) => Color::Black,
             (true, Some(false)) if self.bright_colors_enabled => Color::DarkGray,
@@ -111,6 +139,7 @@ impl Theme {
         }
         // ANSI palette slots are resolved by the terminal's current theme.
         let color = match (self.colors_enabled, self.bright_colors_enabled) {
+            _ if self.orange => self.accent(),
             (true, true) => Color::LightMagenta,
             (true, false) => Color::Magenta,
             _ => Color::Reset,
@@ -126,6 +155,15 @@ impl Theme {
         }
     }
 
+    pub fn panel_heading(self, focused: bool) -> Style {
+        let style = self.focused_title(focused);
+        if focused {
+            style.add_modifier(Modifier::REVERSED)
+        } else {
+            style
+        }
+    }
+
     pub fn panel_title(self) -> Style {
         self.project_heading()
     }
@@ -135,12 +173,14 @@ impl Theme {
             return Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
         }
         match self.light_background {
+            _ if self.orange => Style::default().fg(Color::Black).bg(self.accent()),
             Some(true) => Style::default().fg(Color::White).bg(Color::Blue),
             Some(false) | None if self.bright_colors_enabled => {
                 Style::default().fg(Color::Black).bg(Color::LightCyan)
             }
             Some(false) | None => Style::default().fg(Color::Black).bg(Color::Cyan),
         }
+        .add_modifier(Modifier::BOLD)
     }
 }
 
@@ -153,24 +193,49 @@ mod tests {
         for light_background in [None, Some(true), Some(false)] {
             for bright_colors_enabled in [false, true] {
                 let theme = Theme {
+                    orange: false,
+                    truecolor: false,
                     colors_enabled: true,
                     bright_colors_enabled,
                     light_background,
                 };
+                let orange = theme.with_orange(true);
+                assert_eq!(orange.selected_row().bg, orange.focused_border(true).fg);
+                assert_eq!(orange.project_heading().fg, orange.panel_border().fg);
+                assert_ne!(orange.empty_bar().fg, orange.project_heading().fg);
+                assert_eq!(
+                    orange.with_orange(false).selected_row(),
+                    theme.selected_row()
+                );
                 assert_ne!(
                     theme.focused_border(true).fg,
                     theme.focused_border(false).fg
                 );
-                assert!(theme.focused_title(true).bg.is_none());
+                assert!(
+                    theme
+                        .panel_heading(true)
+                        .add_modifier
+                        .contains(Modifier::REVERSED)
+                );
+                assert_eq!(theme.panel_heading(false), theme.panel_title());
+                assert!(theme.selected_row().add_modifier.contains(Modifier::BOLD));
                 assert_ne!(theme.focused_title(true).fg, theme.focused_title(false).fg);
                 assert!(theme.focused_title(false).bg.is_none());
             }
         }
         let monochrome = Theme {
+            orange: false,
+            truecolor: false,
             colors_enabled: false,
             bright_colors_enabled: false,
             light_background: None,
         };
+        assert!(
+            monochrome
+                .panel_heading(true)
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
         assert_eq!(monochrome.focused_border(true).fg, Some(Color::Reset));
         assert!(
             monochrome

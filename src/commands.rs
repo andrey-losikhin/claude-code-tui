@@ -129,6 +129,26 @@ pub const COMMANDS: &[Command] = &[
         label: "Включить / выключить звук уведомлений",
     },
     Command {
+        key: 'i',
+        russian: 'ш',
+        label: "Панель агентов",
+    },
+    Command {
+        key: 'y',
+        russian: 'н',
+        label: "Оранжевый акцент вкл/выкл",
+    },
+    Command {
+        key: 'g',
+        russian: 'п',
+        label: "Файлы и Git",
+    },
+    Command {
+        key: 'p',
+        russian: 'з',
+        label: "Проект: файлы, Git, тесты и терминал",
+    },
+    Command {
         key: 'b',
         russian: 'и',
         label: "Вывод активного чата в Neovim (также Alt+V/М)",
