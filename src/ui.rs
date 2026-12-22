@@ -101,16 +101,19 @@ fn render_limits(
         0
     };
     let width = usize::from(limits.width.saturating_sub(18 + reserve).min(10));
-    let mut lines = vec![
-        Line::from(format!(
-            " Модель    {}",
-            usage.model.as_deref().unwrap_or("—")
-        )),
-        Line::from(format!(
-            " Глубина   {}",
-            usage.effort.as_deref().unwrap_or("—")
-        )),
-    ];
+    let value_style = theme.usage_value();
+    let mut lines = Vec::new();
+    for (label, value) in [
+        (" Модель    ", usage.model.as_deref()),
+        (" Глубина   ", usage.effort.as_deref()),
+    ] {
+        let mut line = Line::from(label);
+        line.push_span(match value {
+            Some(text) => Span::styled(text, value_style),
+            None => Span::raw("—"),
+        });
+        lines.push(line);
+    }
     for ((name, percent), reset) in ["Контекст", "5 часов", "7 дней"]
         .into_iter()
         .zip(usage.percentages)
@@ -119,14 +122,18 @@ fn render_limits(
         let mut line = Line::from(format!(" {name:<9} "));
         if let Some(value) = percent {
             let filled = usize::from(value.min(100)) * width / 100;
-            line.push_span(Span::styled("▆".repeat(filled), theme.project_heading()));
+            line.push_span(Span::styled(
+                "▆".repeat(filled),
+                theme.project_heading().patch(value_style),
+            ));
             line.push_span(Span::styled("▆".repeat(width - filled), theme.empty_bar()));
-            line.push_span(format!(" {value:>3}%"));
+            line.push_span(Span::styled(format!(" {value:>3}%"), value_style));
         } else {
             line.push_span("—");
         }
         if show_reset && let Some(reset) = reset {
-            line.push_span(format!("{prefix}{reset}"));
+            line.push_span(prefix);
+            line.push_span(Span::styled(reset, value_style));
         }
         lines.push(line);
     }
@@ -330,7 +337,7 @@ pub fn render(
         "Проекты · f поиск · n новый чат".to_owned()
     };
     let sidebar = List::new(items)
-        .highlight_style(theme.selected_row())
+        .highlight_style(theme.panel_selection(app.focused_panel == FocusPanel::Projects))
         .block(
             panel_block(theme, app.focused_panel == FocusPanel::Projects)
                 .title(format!("1 · {sidebar_title}")),
@@ -355,7 +362,15 @@ pub fn render(
                 } else {
                     ("×", theme.stopped_icon())
                 };
-                let project = project_name(&session.project_path);
+                let label = if session.active {
+                    active_tab(session)
+                } else {
+                    format!(
+                        "{} · {}",
+                        session.title,
+                        project_name(&session.project_path)
+                    )
+                };
                 ListItem::new(Line::from(vec![
                     Span::styled(format!("{icon}  "), style),
                     Span::styled(
@@ -383,7 +398,7 @@ pub fn render(
                         },
                         theme.project_icon(),
                     ),
-                    Span::raw(format!("{} · {project}", session.title)),
+                    Span::raw(label),
                 ]))
             })
             .collect()
@@ -391,7 +406,7 @@ pub fn render(
     let mut open_state =
         ListState::default().with_selected(open_sessions.iter().position(|session| session.active));
     let open_list = List::new(open_items)
-        .highlight_style(theme.selected_row())
+        .highlight_style(theme.panel_selection(app.focused_panel == FocusPanel::OpenSessions))
         .block(
             panel_block(theme, app.focused_panel == FocusPanel::OpenSessions)
                 .title("3 · Открытые чаты · ↑/↓ выбрать"),
@@ -444,15 +459,12 @@ pub fn render(
             Line::from("Папка выбирается в окне нового чата; q — выход."),
         ],
     };
-    let chat_title = active_title
-        .map(|title| {
+    let chat_title = active
+        .map(|session| {
             format!(
-                "Claude Code · {} · {title}",
-                open_sessions
-                    .iter()
-                    .find(|session| session.active)
-                    .map(|session| app.activity.label(&session.id))
-                    .unwrap_or_default()
+                "Claude Code · {} · {}",
+                app.activity.label(&session.id),
+                active_tab(session)
             )
         })
         .unwrap_or_else(|| "Чат".to_owned());
@@ -713,6 +725,16 @@ fn centered_rect(width_percent: u16, height_percent: u16, area: Rect) -> Rect {
             Constraint::Percentage((100 - width_percent) / 2),
         ])
         .split(vertical[1])[1]
+}
+
+fn active_tab(session: &OpenSession) -> String {
+    let project = project_name(&session.project_path);
+    let title = if session.title == format!("Новый чат · {project}") {
+        "Новый чат"
+    } else {
+        &session.title
+    };
+    format!("[{project}] {title}")
 }
 
 fn project_name(path: &Path) -> String {

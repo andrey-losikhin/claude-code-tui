@@ -36,7 +36,10 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     let mut terminal = ratatui::try_init()?;
-    let mut _terminal_guard = TerminalRestoreGuard { enhanced: false };
+    let mut terminal_guard = TerminalRestoreGuard {
+        enhanced: false,
+        orange_cursor: false,
+    };
     if crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false) {
         crossterm::execute!(
             io::stdout(),
@@ -44,7 +47,7 @@ fn main() -> io::Result<()> {
                 event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
             )
         )?;
-        _terminal_guard.enhanced = true;
+        terminal_guard.enhanced = true;
     }
     crossterm::execute!(
         io::stdout(),
@@ -354,6 +357,7 @@ fn main() -> io::Result<()> {
             crossterm::execute!(io::stdout(), crossterm::terminal::EndSynchronizedUpdate)?;
         }
 
+        let mut orange_cursor = false;
         let cursor_style = if tools.active_id().is_some() {
             tools.active_cursor_style()
         } else if app.popup.is_some() || app.help_visible || app.input_active() {
@@ -363,10 +367,15 @@ fn main() -> io::Result<()> {
         } else {
             match app.focused_panel {
                 FocusPanel::Notes if notes.is_visible() && !app.maximized => notes.cursor_style(),
-                FocusPanel::Dialogue => processes.active_cursor_style(),
+                FocusPanel::Dialogue => {
+                    orange_cursor = theme.with_orange(app.orange_accent()).orange_enabled()
+                        && processes.active_cursor().is_some();
+                    processes.active_cursor_style()
+                }
                 _ => SetCursorStyle::DefaultUserShape,
             }
         };
+        terminal_guard.set_orange_cursor(orange_cursor)?;
         if last_cursor_style != Some(cursor_style) {
             crossterm::execute!(io::stdout(), cursor_style)?;
             last_cursor_style = Some(cursor_style);
@@ -1397,6 +1406,25 @@ fn request_app_exit(
 
 struct TerminalRestoreGuard {
     enhanced: bool,
+    orange_cursor: bool,
+}
+
+impl TerminalRestoreGuard {
+    fn set_orange_cursor(&mut self, enabled: bool) -> io::Result<()> {
+        use std::io::Write;
+        if enabled == self.orange_cursor {
+            return Ok(());
+        }
+        let mut out = io::stdout().lock();
+        let sequence: &[u8] = if enabled {
+            b"\x1b]12;#D97757\x1b\\"
+        } else {
+            b"\x1b]112\x1b\\"
+        };
+        out.write_all(sequence)?;
+        self.orange_cursor = enabled;
+        out.flush()
+    }
 }
 
 struct OutputSnapshot {
@@ -1493,6 +1521,7 @@ impl Drop for OutputSnapshot {
 
 impl Drop for TerminalRestoreGuard {
     fn drop(&mut self) {
+        let _ = self.set_orange_cursor(false);
         if self.enhanced {
             let _ = crossterm::execute!(io::stdout(), event::PopKeyboardEnhancementFlags);
         }

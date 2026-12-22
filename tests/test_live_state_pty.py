@@ -49,6 +49,7 @@ while True:
     fake.chmod(0o755)
     env=dict(os.environ, CCT_USAGE="1", TZ="MSK-3", HOME=str(root/'home'), XDG_CONFIG_HOME=str(root/'config'),
              TERM='xterm-256color', PATH=str(root/'bin'), LAUNCHES=str(launches))
+    env.pop("NO_COLOR", None)
     tui=Tui(env)
     try:
         tui.send(b'n\r')
@@ -65,10 +66,14 @@ while True:
         assert 'сброс 01.01 03:00' in screen(tui)[4][:48]
         assert 'сброс 08.01 00:00' in screen(tui)[5][:48]
         assert "▆"*10 in screen(tui)[3][:42] and "▆"*10 in screen(tui)[4][:42]
+        cursor_start = len(tui.data)
         tui.send("\x1bн".encode())
+        tui.wait(lambda: b"\x1b]12;#D97757\x1b\\" in tui.data[cursor_start:])
         tui.wait(lambda: 'Акцент: оранжевый' in visible())
         assert json.loads(config.read_text())['orange_accent']
+        cursor_start = len(tui.data)
         tui.send(b'\x1by')
+        tui.wait(lambda: b"\x1b]112\x1b\\" in tui.data[cursor_start:])
         tui.wait(lambda: 'Акцент: палитра терминала' in visible())
         assert not json.loads(config.read_text())['orange_accent']
         assert "5 часов" in screen(tui)[4][:42] and "7 дней" in screen(tui)[5][:42]
@@ -106,6 +111,8 @@ while True:
         for _ in range(50): tui.send(b'\x7f')
         tui.send(b'RENAMED_ALPHA\r')
         tui.wait(lambda: labels(tui,'RENAMED_ALPHA')==(True,True,True))
+        assert '[project] RENAMED_ALPHA' in screen(tui)[0][48:]
+        assert '[project] RENAMED_ALPHA' in screen(tui)[34][:48]
         assert json.loads(config.read_text())['renamed_sessions'][first]=='RENAMED_ALPHA'
         # The CLI's persisted title appears live but cannot replace user's override.
         tui.send(b'\x1b[1;3C')
