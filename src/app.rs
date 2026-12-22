@@ -37,6 +37,9 @@ pub enum AppAction {
 
 pub struct App {
     pub maximized: bool,
+    pub project: crate::project::Panel,
+    pub performance: String,
+    pub agent_scroll: u16,
     pub popup: Option<crate::workspace::Popup>,
     pub activity: crate::events::Activity,
     pub should_quit: bool,
@@ -102,6 +105,8 @@ impl App {
         layout.chat_percent = layout.chat_percent.clamp(20, 80);
         if self.maximized {
             layout.sidebar_hidden = true;
+            layout.monitor_visible = false;
+            layout.project_visible = false;
         }
         layout
     }
@@ -130,6 +135,22 @@ impl App {
         self.show_sidebar();
         self.focused_panel = FocusPanel::Projects;
     }
+    pub fn resize_right(&mut self, width: u16) {
+        self.config.layout.right_width = width.clamp(28, 120);
+    }
+    pub fn toggle_project(&mut self) {
+        self.config.layout.project_visible = self.maximized || !self.config.layout.project_visible;
+        self.config.layout.monitor_visible = false;
+        self.maximized = false;
+        self.project.invalidate();
+        self.save_layout();
+    }
+    pub fn toggle_monitor(&mut self) {
+        self.config.layout.project_visible = false;
+        self.config.layout.monitor_visible = self.maximized || !self.config.layout.monitor_visible;
+        self.maximized = false;
+        self.save_layout();
+    }
     pub fn toggle_sidebar(&mut self) {
         self.config.layout.sidebar_hidden = !self.config.layout.sidebar_hidden;
         self.maximized = false;
@@ -157,6 +178,22 @@ impl App {
             self.config.sound_notifications,
         )
     }
+    pub fn orange_accent(&self) -> bool {
+        self.config.orange_accent
+    }
+
+    pub fn toggle_accent(&mut self) {
+        self.config.orange_accent = !self.config.orange_accent;
+        if self.save_config() {
+            self.status = if self.config.orange_accent {
+                "Акцент: оранжевый · Alt+Y"
+            } else {
+                "Акцент: палитра терминала · Alt+Y"
+            }
+            .into();
+        }
+    }
+
     pub fn toggle_notification(&mut self, desktop: bool) {
         let value = if desktop {
             &mut self.config.desktop_notifications
@@ -199,6 +236,9 @@ impl App {
         };
         let mut app = Self {
             maximized: false,
+            project: Default::default(),
+            performance: String::new(),
+            agent_scroll: 0,
             popup: None,
             activity: crate::events::Activity::default(),
             should_quit: false,
@@ -245,15 +285,17 @@ impl App {
         self.reload_with_open_sessions(open, true, true);
     }
 
-    pub fn poll_history(&mut self, open: &[crate::pty::OpenSession]) {
+    pub fn poll_history(&mut self, processes: &crate::pty::PtyManager) -> bool {
         if self.input_active() {
-            return;
+            return false;
         }
         if let Some(result) = self.history_scanner.take_result() {
             self.history = result.map_err(|error| format!("Не удалось прочитать историю: {error}"));
             let preserve_status = self.status != "0 чатов";
-            self.reload_with_open_sessions(open, preserve_status, false);
+            self.reload_with_open_sessions(&processes.open_sessions(), preserve_status, false);
+            return true;
         }
+        false
     }
 
     fn reload_with_open_sessions(
@@ -892,7 +934,7 @@ impl App {
         self.save_config();
     }
 
-    fn current_model(&self) -> Option<String> {
+    pub fn current_model(&self) -> Option<String> {
         self.config
             .selected_model
             .as_ref()

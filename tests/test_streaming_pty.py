@@ -51,6 +51,17 @@ while True: os.read(0, 4096)
         delays = sorted(observed[frame] - sent[frame] for frame in observed)
         assert len(observed) >= 80, f'Only {len(observed)}/100 animation frames rendered'
         assert delays[int(len(delays)*0.95)] < 0.25, f'95th percentile frame delay: {delays}'
+        # Sample the TUI only, excluding fake CLI and the Python screen decoder.
+        def cpu_ticks():
+            fields = Path(f"/proc/{tui.pid}/stat").read_text().rsplit(")", 1)[1].split()
+            return int(fields[11]) + int(fields[12])
+        time.sleep(0.2)
+        start = time.monotonic()
+        ticks = cpu_ticks()
+        for _ in range(25):
+            tui.pump()
+        cpu = (cpu_ticks() - ticks) / os.sysconf("SC_CLK_TCK") / (time.monotonic() - start)
+        print(f"Idle TUI CPU sample: {cpu:.1%} of one core")
         tui.send(b'\x1bq')
         tui.finish()
         print(f'PASS: {len(observed)}/100 CLI animation frames, p95 latency '
@@ -88,7 +99,11 @@ while True:
  tui=Tui(env)
  try:
   tui.send(b'n\r');tui.wait(lambda:'READY' in tui.text())
-  tui.send(b'f\x1bn\r');tui.wait(lambda:launches.exists() and len(launches.read_text().splitlines())==2)
+  tui.send(b'f')
+  for count in range(2,21):
+   tui.send(b'\x1bn\r')
+   tui.wait(lambda:len(launches.read_text().splitlines())==count)
+  assert len(set(launches.read_text().splitlines()))==20
   tui.send(b's');observed={};deadline=time.monotonic()+10
   while 59 not in observed and time.monotonic()<deadline:
    tui.pump();m=re.search(r'FRAME_(\d{4})','\n'.join(line[49:] for line in screen(tui)))
@@ -97,7 +112,7 @@ while True:
   delays=sorted(observed[f]-sent[f] for f in observed)
   assert len(observed) >= 45, f'Background flood blocked rendering: {len(observed)}/60 frames'
   assert delays[int(len(delays)*.95)] < .25, delays
-  print(f'PASS: background flood, {len(observed)}/60 active frames, p95 {delays[int(len(delays)*.95)]*1000:.0f} ms')
+  print(f'PASS: 20 chats, background flood, {len(observed)}/60 active frames, p95 {delays[int(len(delays)*.95)]*1000:.0f} ms')
   tui.send(b'\x1bq');tui.finish()
  finally:tui.cleanup()
 

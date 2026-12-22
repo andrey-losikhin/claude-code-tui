@@ -335,6 +335,52 @@ impl PtyManager {
         Ok(())
     }
 
+    pub fn start_project(
+        &mut self,
+        id: &str,
+        cwd: &Path,
+        file: Option<&Path>,
+        size: Rect,
+    ) -> io::Result<()> {
+        let mut command = CommandBuilder::new("nvim");
+        command.cwd(cwd);
+        // Keep project mappings local to this process. No project text is interpolated.
+        for arg in [
+            "--clean",
+            "-i",
+            "NONE",
+            "-c",
+            "let g:netrw_liststyle=3",
+            "-c",
+            "nnoremap <Space>1 :Explore .<CR>",
+            "-c",
+            "nnoremap <Space>2 :tabnew<CR>:terminal git --no-pager status --short --branch<CR>",
+            "-c",
+            "nnoremap <Space>3 :tabnew<CR>:terminal git --no-pager diff --color=always --no-ext-diff --no-textconv<CR>",
+            "-c",
+            "nnoremap <Space>4 :tabnew<CR>:terminal<Space>",
+            "-c",
+            "nnoremap <Space>5 :tabnew<CR>:terminal<CR>i",
+            "-c",
+            "nnoremap <Space>6 :tabnew<CR>:terminal git worktree list<CR>",
+            "-c",
+            "nnoremap <Space>7 :tabnew<CR>:terminal git --no-pager diff --cached --color=always --no-ext-diff --no-textconv<CR>",
+            "-c",
+            "nnoremap <Space>8 :tabnew<CR>:terminal git worktree add --<Space>",
+        ] {
+            command.arg(arg);
+        }
+        if let Some(file) = file {
+            command.arg("--");
+            command.arg(file);
+        } else {
+            command.arg("-c");
+            command.arg("Explore .");
+        }
+        self.spawn_session(id.into(), "Проект".into(), cwd, command, size)?;
+        Ok(())
+    }
+
     pub fn start_output_viewer(&mut self, file: &Path, cwd: &Path, size: Rect) -> io::Result<()> {
         self.start_viewer(file, cwd, size, None)
     }
@@ -442,7 +488,11 @@ impl PtyManager {
             }
         };
         let (sender, output) = mpsc::sync_channel(128);
-        thread::spawn(move || read_output(reader, sender));
+        let ui = thread::current();
+        thread::spawn(move || {
+            read_output(reader, sender, &ui);
+            ui.unpark();
+        });
 
         if !self.order.contains(&session_id) {
             self.order.push(session_id.clone());
@@ -943,7 +993,11 @@ fn screen_output(source: &vt100::Screen) -> String {
     output
 }
 
-fn read_output(mut reader: Box<dyn Read + Send>, sender: mpsc::SyncSender<Vec<u8>>) {
+fn read_output(
+    mut reader: Box<dyn Read + Send>,
+    sender: mpsc::SyncSender<Vec<u8>>,
+    ui: &thread::Thread,
+) {
     let mut buffer = [0_u8; 8192];
     loop {
         match reader.read(&mut buffer) {
@@ -952,6 +1006,7 @@ fn read_output(mut reader: Box<dyn Read + Send>, sender: mpsc::SyncSender<Vec<u8
                 if sender.send(buffer[..count].to_vec()).is_err() {
                     break;
                 }
+                ui.unpark();
             }
         }
     }

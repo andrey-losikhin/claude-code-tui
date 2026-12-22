@@ -5,7 +5,23 @@ format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- Align usage bars with gray unfilled blocks and add a persistent orange accent toggle (Alt+Y).
+
+- Highlight the focused panel with a thick border and reversed heading, and bold selected rows.
+
+- Replace project function keys with Space then 1–8 in Neovim and Alt+W in the chat picker.
+
 ### Added
+
+- Show the active model, reasoning effort and compact usage bars with local reset times above Projects independently of the Alt+I agent sidebar.
+
+- Alt+P opens project files, Git views, tests, shell and worktree commands in Neovim.
+- Browse files and Git changes with Alt+G, resize the sidebar and hide per-chat project terminals with Alt+P.
+- Start a chat in a new Git worktree with Alt+W in the project picker.
+- Wake on PTY output and input, show TUI FPS, CPU and memory with Alt+I.
+- Show prompt duration and live subagents, optional CLI usage metrics and status-specific desktop alerts.
 
 - Spell checking (English, plus Russian when `ru.utf-8.spl` is installed) in note editors.
 

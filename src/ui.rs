@@ -42,7 +42,12 @@ fn columns(area: Rect, config: &crate::config::LayoutConfig) -> [Rect; 2] {
             Constraint::Min(0),
         ])
         .split(body);
-    [split[0], split[1]]
+    let mut center = split[1];
+    if (config.monitor_visible || config.project_visible) && center.width >= 76 && body.height >= 12
+    {
+        center.width -= config.right_width.clamp(28, 120).min(center.width - 44);
+    }
+    [split[0], center]
 }
 pub fn configured_dialog_areas(
     area: Rect,
@@ -63,6 +68,127 @@ pub fn configured_dialog_areas(
     (split[0], Some(split[1]))
 }
 
+fn panel_block(theme: Theme, focused: bool) -> Block<'static> {
+    use ratatui::widgets::BorderType;
+    Block::bordered()
+        .border_type(if focused {
+            BorderType::Thick
+        } else {
+            BorderType::Plain
+        })
+        .border_style(theme.focused_border(focused))
+        .title_style(theme.panel_heading(focused))
+}
+
+fn render_limits(
+    frame: &mut Frame,
+    limits: Rect,
+    theme: Theme,
+    activity: &crate::events::Activity,
+    active: Option<&str>,
+) {
+    let empty = crate::events::Usage::default();
+    let usage = active.and_then(|id| activity.usage(id)).unwrap_or(&empty);
+    let show_reset = limits.width >= 33 && usage.resets.iter().any(Option::is_some);
+    let prefix = if limits.width >= 42 {
+        " сброс "
+    } else {
+        " ↻ "
+    };
+    let reserve = if show_reset {
+        prefix.chars().count() as u16 + 11
+    } else {
+        0
+    };
+    let width = usize::from(limits.width.saturating_sub(18 + reserve).min(10));
+    let mut lines = vec![
+        Line::from(format!(
+            " Модель    {}",
+            usage.model.as_deref().unwrap_or("—")
+        )),
+        Line::from(format!(
+            " Глубина   {}",
+            usage.effort.as_deref().unwrap_or("—")
+        )),
+    ];
+    for ((name, percent), reset) in ["Контекст", "5 часов", "7 дней"]
+        .into_iter()
+        .zip(usage.percentages)
+        .zip([None, usage.resets[0].as_deref(), usage.resets[1].as_deref()])
+    {
+        let mut line = Line::from(format!(" {name:<9} "));
+        if let Some(value) = percent {
+            let filled = usize::from(value.min(100)) * width / 100;
+            line.push_span(Span::styled("▆".repeat(filled), theme.project_heading()));
+            line.push_span(Span::styled("▆".repeat(width - filled), theme.empty_bar()));
+            line.push_span(format!(" {value:>3}%"));
+        } else {
+            line.push_span("—");
+        }
+        if show_reset && let Some(reset) = reset {
+            line.push_span(format!("{prefix}{reset}"));
+        }
+        lines.push(line);
+    }
+    let title = if active.is_none() {
+        "Лимиты · откройте чат"
+    } else if usage.model.is_none()
+        && usage.effort.is_none()
+        && usage.percentages.iter().all(Option::is_none)
+    {
+        "Лимиты · нет данных CLI"
+    } else {
+        "Лимиты"
+    };
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_style(theme.panel_border())
+                .title_style(theme.panel_title())
+                .title(title),
+        ),
+        limits,
+    );
+}
+
+fn render_monitor(
+    frame: &mut Frame,
+    agents: Rect,
+    theme: Theme,
+    activity: &crate::events::Activity,
+    active: Option<&str>,
+    scroll: &mut u16,
+) {
+    let block = |title: String| {
+        Block::bordered()
+            .border_style(theme.panel_border())
+            .title_style(theme.panel_title())
+            .title(title)
+    };
+    let mut entries: Vec<_> = active
+        .into_iter()
+        .flat_map(|id| activity.agents(id))
+        .map(|(name, secs)| {
+            Line::from(vec![
+                Span::styled(" ● ", theme.session_icon(true)),
+                Span::raw(format!("{secs}с · {name}")),
+            ])
+        })
+        .collect();
+    let count = entries.len();
+    let capacity = usize::from(agents.height.saturating_sub(2));
+    *scroll = (*scroll).min(count.saturating_sub(capacity).min(u16::MAX as usize) as u16);
+    if count == 0 {
+        entries.push(Line::from(" Нет активных агентов"));
+    }
+    frame.render_widget(
+        Paragraph::new(entries)
+            .scroll((*scroll, 0))
+            .block(block(format!("Агенты · {count}"))),
+        agents,
+    );
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "The frame renderer combines existing UI, CLI and editor state"
@@ -77,12 +203,13 @@ pub fn render(
     active_cursor: Option<(u16, u16)>,
     notes: &NotesManager,
 ) -> MouseLayout {
+    let theme = theme.with_orange(app.orange_accent());
     let areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(3), Constraint::Length(1)])
         .split(frame.area());
     let columns = columns(frame.area(), &app.layout());
-    let left_areas = Layout::default()
+    let mut left_areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints(if app.layout().projects_percent == 0 {
             [Constraint::Min(3), Constraint::Length(6)]
@@ -92,7 +219,23 @@ pub fn render(
                 Constraint::Min(3),
             ]
         })
-        .split(columns[0]);
+        .areas::<2>(columns[0]);
+    let active = open_sessions.iter().find(|s| s.active);
+    if left_areas[0].height >= 10
+        && left_areas[0].width >= 20
+        && std::env::var("CCT_USAGE").as_deref() == Ok("1")
+    {
+        let [limits, projects] =
+            Layout::vertical([Constraint::Length(7), Constraint::Min(3)]).areas(left_areas[0]);
+        render_limits(
+            frame,
+            limits,
+            theme,
+            &app.activity,
+            active.map(|s| s.id.as_str()),
+        );
+        left_areas[0] = projects;
+    }
     let (chat_area, note_area) = configured_dialog_areas(
         frame.area(),
         notes.is_visible() && !app.maximized,
@@ -189,9 +332,7 @@ pub fn render(
     let sidebar = List::new(items)
         .highlight_style(theme.selected_row())
         .block(
-            Block::bordered()
-                .border_style(theme.focused_border(app.focused_panel == FocusPanel::Projects))
-                .title_style(theme.focused_title(app.focused_panel == FocusPanel::Projects))
+            panel_block(theme, app.focused_panel == FocusPanel::Projects)
                 .title(format!("1 · {sidebar_title}")),
         );
     frame.render_stateful_widget(sidebar, left_areas[0], &mut list_state);
@@ -252,13 +393,32 @@ pub fn render(
     let open_list = List::new(open_items)
         .highlight_style(theme.selected_row())
         .block(
-            Block::bordered()
-                .title_style(theme.focused_title(app.focused_panel == FocusPanel::OpenSessions))
-                .border_style(theme.focused_border(app.focused_panel == FocusPanel::OpenSessions))
+            panel_block(theme, app.focused_panel == FocusPanel::OpenSessions)
                 .title("3 · Открытые чаты · ↑/↓ выбрать"),
         );
     frame.render_stateful_widget(open_list, left_areas[1], &mut open_state);
 
+    let monitor_width = frame.area().right().saturating_sub(chat_area.right());
+    if monitor_width > 0 {
+        let area = Rect::new(
+            chat_area.right(),
+            columns[1].y,
+            monitor_width,
+            columns[1].height,
+        );
+        if app.layout().project_visible {
+            app.project.draw(frame, area, theme);
+        } else {
+            render_monitor(
+                frame,
+                area,
+                theme,
+                &app.activity,
+                active.map(|s| s.id.as_str()),
+                &mut app.agent_scroll,
+            );
+        }
+    }
     let chat_text = match app
         .selected_session
         .and_then(|index| app.sessions.get(index).map(|session| (index, session)))
@@ -302,10 +462,13 @@ pub fn render(
         Paragraph::new(chat_text)
     };
     let chat = chat_widget.block(
-        Block::bordered()
-            .border_style(theme.focused_border(app.focused_panel == FocusPanel::Dialogue))
-            .title_style(theme.focused_title(app.focused_panel == FocusPanel::Dialogue))
-            .title(format!("2 · {chat_title}")),
+        panel_block(theme, app.focused_panel == FocusPanel::Dialogue)
+            .title(format!("2 · {chat_title}"))
+            .title_bottom(
+                active
+                    .map(|s| app.activity.metrics(&s.id))
+                    .unwrap_or_default(),
+            ),
     );
     frame.render_widget(chat, chat_area);
     if app.focused_panel == FocusPanel::Dialogue
@@ -326,10 +489,8 @@ pub fn render(
             .unwrap_or_else(|| "✎ Заметка · Alt+↓".to_owned());
         frame.render_widget(
             Paragraph::new(notes.lines()).block(
-                Block::bordered()
-                    .title(format!("4 · {title}"))
-                    .title_style(theme.focused_title(app.focused_panel == FocusPanel::Notes))
-                    .border_style(theme.focused_border(app.focused_panel == FocusPanel::Notes)),
+                panel_block(theme, app.focused_panel == FocusPanel::Notes)
+                    .title(format!("4 · {title}")),
             ),
             area,
         );
@@ -343,8 +504,8 @@ pub fn render(
     }
 
     let footer = Paragraph::new(format!(
-        "{}  ·  Alt+N новый чат · Alt+M заметка · Alt+стрелки панели · Alt+X закрыть · Alt+Q выход",
-        app.status
+        "{}{}  ·  Alt+N новый чат · Alt+M заметка · Alt+стрелки панели · Alt+X закрыть · Alt+Q выход",
+        app.performance, app.status
     ));
     frame.render_widget(footer, areas[1]);
 
@@ -502,7 +663,7 @@ fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (
                 .unwrap_or_else(|| "Выберите другую папку через браузер каталогов".to_owned()),
             items,
             dialog.selected,
-            "↑/↓ выбор · Enter начать чат / другая папка · Tab/→ браузер · Esc отмена",
+            "↑/↓ выбор · Enter чат · Alt+W/Ц чат в новом worktree · Tab/→ браузер · Esc отмена",
         )
     };
     frame.render_widget(Paragraph::new(heading).wrap(Wrap { trim: false }), areas[0]);
@@ -578,6 +739,8 @@ mod tests {
             chat_percent: 0,
             projects_percent: 85,
             sidebar_hidden: false,
+            monitor_visible: false,
+            ..Default::default()
         };
         let (chat, note) = configured_dialog_areas(bounds, true, &config);
         assert!(chat.x < 100 && chat.x > 90);

@@ -52,6 +52,7 @@ pub struct NewChatDialog {
     pub browser: Option<DirectoryBrowser>,
     pub error: Option<String>,
     initial_directory: PathBuf,
+    pub worktree: Option<std::sync::mpsc::Receiver<io::Result<PathBuf>>>,
 }
 
 pub enum DialogAction {
@@ -82,7 +83,21 @@ impl NewChatDialog {
             selected,
             browser: None,
             error: None,
+            worktree: None,
             initial_directory,
+        }
+    }
+
+    pub fn start_worktree(&mut self) {
+        if self.browser.is_none() && self.selected < self.projects.len() && self.worktree.is_none()
+        {
+            let root = self.projects[self.selected].clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.worktree = Some(rx);
+            self.error = Some("Создание worktree… Esc — оставить Git в фоне".into());
+            std::thread::spawn(move || {
+                let _ = tx.send(create_worktree(&root));
+            });
         }
     }
 
@@ -195,6 +210,44 @@ impl NewChatDialog {
             }
         }
     }
+}
+
+fn create_worktree(root: &Path) -> io::Result<PathBuf> {
+    use std::process::{Command, Stdio};
+    let prefix = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "--show-prefix"])
+        .output()?;
+    if !prefix.status.success() || prefix.stdout != b"\n" {
+        return Err(io::Error::other("Выберите корень Git-репозитория"));
+    }
+    let name = format!("cct-{}", uuid::Uuid::new_v4());
+    let path = root
+        .parent()
+        .ok_or_else(|| io::Error::other("Нет родительской папки"))?
+        .join(&name);
+    let status = Command::new("git")
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "-b",
+            &name,
+            "--",
+        ])
+        .arg(&path)
+        .arg("HEAD")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other("Git: не удалось создать worktree от HEAD"));
+    }
+    Ok(path)
 }
 
 fn normalize(path: &Path) -> PathBuf {

@@ -91,7 +91,7 @@ normal close removes them. See [security boundaries](../SECURITY.md).
 ## Activity, search and layout
 
 Each Claude PTY receives additive observational hooks via inline `--settings`.
-The hook subprocess sends only session/event/notification/prompt identifiers to
+The hook subprocess sends session/event/notification/prompt identifiers and agent ID/type to
 an instance-private Unix datagram socket. No decision output or user settings
 writes occur. Only currently running registered session IDs update activity.
 Unknown status is retained when hooks do not fire. Unread markers clear when
@@ -126,3 +126,14 @@ transcripts (session-id for fresh chats), reopens notes and selects the saved UU
 Partial launch failures leave the snapshot available and report individual errors.
 Three mouse dividers persist sidebar width, left-panel split and chat/note split;
 a zero left split retains the previous six-row open-chats layout for old configs.
+
+## Project tools and scheduling
+
+A bounded input channel and PTY readers wake the UI thread. A 50 ms fallback
+services hooks, async results and synchronized frame expiry. Only the main
+thread owns terminal rendering. The monitor samples Linux process counters.
+`project.rs` accepts one sidebar read at a time and discards stale results.
+Project editors use a separate PTY manager keyed by chat ID. Hiding clears
+the active editor without killing jobs. Exit revisits hidden editors before
+note confirmation. Alt+W creates a persistent worktree in a worker. Only the
+waiting picker can consume its result and start a new CLI.
