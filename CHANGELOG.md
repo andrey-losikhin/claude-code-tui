@@ -7,7 +7,11 @@ format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
-- Align usage bars with gray unfilled blocks and add a persistent orange accent toggle (Alt+Y).
+- Show the active project before the chat title in the header and open chats list.
+
+- Tint usage values and the active chat cursor orange with Alt+Y. Restore the default cursor color when leaving the chat.
+
+- Align usage bars with gray unfilled blocks and add a persistent focus-only orange accent toggle (Alt+Y).
 
 - Highlight the focused panel with a thick border and reversed heading, and bold selected rows.
 

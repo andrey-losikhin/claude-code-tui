@@ -46,11 +46,23 @@ impl Theme {
         self
     }
 
+    pub fn orange_enabled(self) -> bool {
+        self.orange
+    }
+
     fn accent(self) -> Color {
         match (self.truecolor, self.bright_colors_enabled) {
             (true, _) => Color::Rgb(217, 119, 87),
             (_, true) => Color::Indexed(173),
             _ => Color::Yellow,
+        }
+    }
+
+    pub fn usage_value(self) -> Style {
+        if self.orange {
+            Style::default().fg(self.accent())
+        } else {
+            Style::default()
         }
     }
 
@@ -64,7 +76,7 @@ impl Theme {
 
     pub fn project_heading(self) -> Style {
         let color = match (self.colors_enabled, self.light_background) {
-            _ if self.orange => self.accent(),
+            _ if self.orange => Color::Gray,
             (true, Some(true)) => Color::Blue,
             (true, Some(false)) if self.bright_colors_enabled => Color::LightCyan,
             (true, Some(false)) | (true, None) => Color::Cyan,
@@ -75,7 +87,7 @@ impl Theme {
 
     pub fn project_icon(self) -> Style {
         let color = match (self.colors_enabled, self.light_background) {
-            _ if self.orange => self.accent(),
+            _ if self.orange => Color::Gray,
             (true, Some(true)) => Color::Yellow,
             (true, Some(false)) if self.bright_colors_enabled => Color::LightYellow,
             (true, Some(false)) | (true, None) => Color::Yellow,
@@ -85,6 +97,9 @@ impl Theme {
     }
 
     pub fn session_icon(self, active: bool) -> Style {
+        if self.orange {
+            return self.project_heading();
+        }
         let color = match (self.colors_enabled, self.light_background, active) {
             (true, Some(true), true) => Color::Blue,
             (true, Some(true), false) => Color::Green,
@@ -123,7 +138,7 @@ impl Theme {
 
     pub fn panel_border(self) -> Style {
         let color = match (self.colors_enabled, self.light_background) {
-            _ if self.orange => self.accent(),
+            _ if self.orange => Color::DarkGray,
             (true, Some(true)) if self.bright_colors_enabled => Color::DarkGray,
             (true, Some(true)) => Color::Black,
             (true, Some(false)) if self.bright_colors_enabled => Color::DarkGray,
@@ -168,6 +183,13 @@ impl Theme {
         self.project_heading()
     }
 
+    pub fn panel_selection(self, focused: bool) -> Style {
+        if self.orange && !focused {
+            return Style::default().fg(Color::Black).bg(Color::Gray);
+        }
+        self.selected_row()
+    }
+
     pub fn selected_row(self) -> Style {
         if !self.colors_enabled {
             return Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
@@ -200,8 +222,15 @@ mod tests {
                     light_background,
                 };
                 let orange = theme.with_orange(true);
+                assert_eq!(orange.usage_value().fg, Some(orange.accent()));
+                assert_ne!(orange.usage_value().fg, orange.empty_bar().fg);
+                assert_eq!(theme.usage_value(), Style::default());
                 assert_eq!(orange.selected_row().bg, orange.focused_border(true).fg);
-                assert_eq!(orange.project_heading().fg, orange.panel_border().fg);
+                assert_eq!(orange.panel_border().fg, Some(Color::DarkGray));
+                assert_eq!(orange.panel_title().fg, Some(Color::Gray));
+                assert_eq!(orange.panel_selection(false).bg, Some(Color::Gray));
+                assert_eq!(orange.panel_selection(true).bg, Some(orange.accent()));
+                assert_eq!(orange.panel_heading(true).fg, Some(orange.accent()));
                 assert_ne!(orange.empty_bar().fg, orange.project_heading().fg);
                 assert_eq!(
                     orange.with_orange(false).selected_row(),
