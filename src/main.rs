@@ -6,6 +6,7 @@ mod commands;
 mod config;
 mod events;
 mod flow;
+mod help;
 mod new_chat;
 mod notes;
 mod project;
@@ -899,6 +900,16 @@ fn main() -> io::Result<()> {
                             );
                             continue;
                         }
+                        workspace::Target::Notify(desktop) => {
+                            app.toggle_notification(desktop);
+                            continue;
+                        }
+                        workspace::Target::Close(id) => {
+                            if processes.active_id() == Some(id.as_str()) {
+                                close_chat(&mut app, &mut processes);
+                            }
+                            continue;
+                        }
                         workspace::Target::Command(character) => {
                             if character == '\0' { /* Keep the original Alt arrow event. */
                             } else {
@@ -1114,16 +1125,27 @@ fn main() -> io::Result<()> {
                     }
                     'h' => {
                         app.cancel_input_modes();
-                        app.help_visible = !app.help_visible;
-                        app.help_scroll = 0;
+                        if app.help_visible {
+                            app.help_visible = false;
+                        } else {
+                            app.open_help();
+                        }
                         continue;
                     }
                     'z' => {
                         app.collapse_all();
                         continue;
                     }
-                    't' | 'a' => {
-                        app.toggle_notification(shortcut == 't');
+                    'w' => {
+                        if let Some((id, project)) = next_waiting(&app, &processes) {
+                            app.cancel_input_modes();
+                            app.help_visible = false;
+                            notes.cancel_exit();
+                            let action = app.resume_id(id, project);
+                            start_cli_action(action, &mut processes, &mut app, chat_area)?;
+                        } else {
+                            app.status = "Нет чатов, ждущих ответа".into();
+                        }
                         continue;
                     }
                     'j' => {
@@ -1208,6 +1230,20 @@ fn main() -> io::Result<()> {
                                     label: format!("{} · {}", command.label, command.shortcut()),
                                     target: workspace::Target::Command(command.key),
                                 })
+                                .chain(
+                                    [(true, "Desktop уведомления"), (false, "Звук уведомлений")]
+                                        .map(|(desktop, name)| workspace::Entry {
+                                            label: format!(
+                                                "{name}: {}",
+                                                if app.notification_enabled(desktop) {
+                                                    "выключить"
+                                                } else {
+                                                    "включить"
+                                                }
+                                            ),
+                                            target: workspace::Target::Notify(desktop),
+                                        }),
+                                )
                                 .collect()
                         } else {
                             Vec::new()
@@ -1491,6 +1527,25 @@ fn main() -> io::Result<()> {
                     }
                     continue;
                 }
+                if key.modifiers == KeyModifiers::ALT
+                    && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+                    && !app.input_active()
+                    && !app.help_visible
+                {
+                    notes.cancel_exit();
+                    if processes.cycle(key.code == KeyCode::PageUp) {
+                        app.select_session_id(
+                            processes.active_id(),
+                            processes.active_project_path(),
+                        );
+                        if app.focused_panel == FocusPanel::Notes {
+                            app.focused_panel = FocusPanel::Dialogue;
+                        }
+                    } else {
+                        app.status = "Нет открытых чатов".into();
+                    }
+                    continue;
+                }
                 if let KeyCode::Char(character) = key.code
                     && key.modifiers == KeyModifiers::ALT
                     && app::App::shortcut_character(character) == 'q'
@@ -1507,21 +1562,24 @@ fn main() -> io::Result<()> {
                         app.status = "Закройте проект через Alt+P и :qa".into();
                         continue;
                     }
-                    match processes.close_active() {
-                        Ok(Some(_)) => {
-                            app.sync_live_sessions(&processes.open_sessions());
-                            app.selected_session = None;
-                            app.focus_projects();
-                            app.status = "Чат закрыт; сессию можно открыть снова".to_owned();
-                        }
-                        Ok(None) => {
-                            app.focus_projects();
-                            app.status = "Нет открытого чата".to_owned();
-                        }
-                        Err(error) => {
-                            app.focus_projects();
-                            app.status = format!("Не удалось закрыть чат: {error}");
-                        }
+                    let working = processes.open_sessions().into_iter().find(|session| {
+                        session.active
+                            && session.running
+                            && app.activity.states.get(&session.id)
+                                == Some(&events::Status::Working)
+                    });
+                    if let Some(session) = working {
+                        let mut popup = workspace::Popup::new(
+                            workspace::Kind::Close,
+                            vec![workspace::Entry {
+                                label: format!("Закрыть «{}»", session.title),
+                                target: workspace::Target::Close(session.id),
+                            }],
+                        );
+                        popup.hint = "Enter закрыть чат".into();
+                        app.popup = Some(popup);
+                    } else {
+                        close_chat(&mut app, &mut processes);
                     }
                 } else if matches!(key.code, KeyCode::Char(character) if app::App::shortcut_character(character) == 'm')
                     && key.modifiers == KeyModifiers::ALT
@@ -1557,6 +1615,7 @@ fn main() -> io::Result<()> {
                     && !app.input_active()
                     && (key.modifiers == KeyModifiers::ALT
                         || (app.focused_panel == FocusPanel::Projects
+                            && !app.help_visible
                             && !key.modifiers.contains(KeyModifiers::CONTROL)))
                 {
                     notes.cancel_exit();
@@ -1573,7 +1632,12 @@ fn main() -> io::Result<()> {
                         start_cli_action(action, &mut processes, &mut app, chat_area)?;
                     }
                 } else if app.help_visible {
-                    let _ = app.handle_key(key.code);
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+                    {
+                        let _ = app.handle_key(key.code);
+                    }
                 } else if app.focused_panel == FocusPanel::OpenSessions
                     && !app.input_active()
                     && matches!(key.code, KeyCode::Up | KeyCode::Down)
@@ -1638,6 +1702,38 @@ fn main() -> io::Result<()> {
     }
 
     Ok(())
+}
+
+/// The next open chat after the active one with an unread reply or a permission request.
+fn next_waiting(
+    app: &app::App,
+    processes: &pty::PtyManager,
+) -> Option<(String, std::path::PathBuf)> {
+    let mut sessions = processes.open_sessions();
+    let start = sessions.iter().position(|s| s.active).map_or(0, |i| i + 1);
+    sessions.rotate_left(start);
+    sessions
+        .into_iter()
+        .find(|s| {
+            !s.active
+                && (app.activity.unread.contains(&s.id)
+                    || app.activity.states.get(&s.id) == Some(&events::Status::Permission))
+        })
+        .map(|s| (s.id, s.project_path))
+}
+
+fn close_chat(app: &mut app::App, processes: &mut pty::PtyManager) {
+    let result = processes.close_active();
+    if matches!(result, Ok(Some(_))) {
+        app.sync_live_sessions(&processes.open_sessions());
+        app.selected_session = None;
+    }
+    app.focus_projects();
+    app.status = match result {
+        Ok(Some(_)) => "Чат закрыт; сессию можно открыть снова".to_owned(),
+        Ok(None) => "Нет открытого чата".to_owned(),
+        Err(error) => format!("Не удалось закрыть чат: {error}"),
+    };
 }
 
 fn focus_numbered_panel(

@@ -486,6 +486,17 @@ impl Drop for EventBridge {
 }
 
 // This hook is observational: no stdout/permission decisions and always exits successfully.
+/// Time left until a reset, rounded up to a minute.
+pub fn until(reset: u64, now: u64) -> String {
+    let minutes = reset.saturating_sub(now).div_ceil(60);
+    let (days, hours) = (minutes / 1440, minutes / 60 % 24);
+    match (days, hours) {
+        (0, 0) => format!("{minutes}м"),
+        (0, _) => format!("{hours}ч {}м", minutes % 60),
+        _ => format!("{days}д {hours}ч"),
+    }
+}
+
 pub fn local_reset(seconds: u64) -> Option<String> {
     let timestamp = libc::time_t::try_from(seconds).ok()?;
     if timestamp <= 0 {
@@ -674,6 +685,21 @@ mod tests {
         activity.apply(event("StopFailure"), false);
         assert_eq!(activity.states["id"], Status::Error);
     }
+    #[test]
+    fn time_until_reset() {
+        for (seconds, text) in [
+            (0, "0м"),
+            (1, "1м"),
+            (3_599, "1ч 0м"),
+            (7_800, "2ч 10м"),
+            (86_400, "1д 0ч"),
+            (604_800, "7д 0ч"),
+        ] {
+            assert_eq!(until(1_000 + seconds, 1_000), text);
+        }
+        assert_eq!(until(1, 2), "0м");
+    }
+
     #[test]
     fn statuses_and_unread() {
         let mut state = Activity::default();

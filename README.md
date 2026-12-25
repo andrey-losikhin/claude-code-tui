@@ -40,7 +40,7 @@ Run `CCT_USAGE=1 claude-code-tui` to show the active model, session reasoning ef
 usage when provided. This replaces the CLI statusLine for these sessions only.
 Create an empty `usage-enabled` file next to `config.json` to enable it across launches. `CCT_USAGE=0` overrides the file and keeps your own statusLine. Reset dates and times use the local time zone when provided by the CLI. Missing values in the sidebar appear as —.
 
-Limits for Claude and Codex are shown together, even with no chat open. The last known Claude values are kept in `limits.json` next to `config.json`; Codex values come from its history. Once a window resets, its percentage becomes — until new data arrives. Short terminals show one line per agent.
+Limits for Claude and Codex are shown together, even with no chat open. Each agent has its own section and color. Both percentages show how much of the limit is used and turn red from 90%. The time left until the reset is shown next to them, with the date in a wide panel. The last known Claude values are kept in `limits.json` next to `config.json`; Codex values come from its history. Once a window resets, its percentage becomes — until new data arrives. Short terminals show one line per agent.
 
 ## Requirements
 
@@ -99,17 +99,17 @@ existing terminal/window-manager bindings can still intercept them.
 | `Alt+O` / `Alt+Щ` | Named workspace session manager |
 | `Alt+S` / `Alt+Ы` | Chat search: open and recent chats |
 | `Alt+J` / `Alt+О` | Return to the previous chat |
-| `Alt+K` / `Alt+Л` | Searchable command palette |
-| `Alt+H` / `Alt+Р` | Popup listing all TUI shortcuts |
+| `Alt+PageUp / PageDown` | Previous / next open chat |
+| `Alt+W` / `Alt+Ц` | Next open chat waiting for you: an unread reply (`◆`) or a permission request |
+| `Alt+K` / `Alt+Л` | Searchable command palette, including desktop and sound notifications (both off by default) |
+| `Alt+H` / `Alt+Р` | All TUI shortcuts grouped by section. Type to search them. The footer shows the main keys of the focused panel. |
 | `Alt+Z` / `Alt+Я` | Collapse all projects |
 | `Alt+F` / `Alt+А` | Search chats by title; optionally include message/note text |
 | `Alt+L` / `Alt+Д` | Knowledge-base note catalog |
 | `Alt+E` / `Alt+У` | Append the last Claude-pane selection to the active note |
 | `Alt+U` / `Alt+Г` | Hide/show the sidebar |
 | `Alt+D` / `Alt+В` | Maximize/restore the chat |
-| `Alt+T` / `Alt+Е` | Toggle desktop notifications (off by default) |
-| `Alt+A` / `Alt+Ф` | Toggle sound notifications (off by default) |
-| `Alt+X` / `Alt+Ч` | Stop only the active chat and return to projects |
+| `Alt+X` / `Alt+Ч` | Stop only the active chat and return to projects. A chat that is still working asks for confirmation. |
 | `Alt+M` / `Alt+Ь` | Create/show/hide the active chat's Neovim note |
 | `Alt+Y` / `Alt+Н` | Toggle agent accents (orange for Claude, mint for Codex) or restore the terminal palette. With a chat open, the focused panel border always uses the agent color. The choice is saved. |
 | `Alt+I` / `Alt+Ш` | Toggle the agents sidebar. With `CCT_USAGE=1`, limits appear above Projects independently when space permits. |
@@ -121,6 +121,7 @@ existing terminal/window-manager bindings can still intercept them.
 | `Alt+Q` / `Alt+Й` | Exit; Neovim asks about unsaved notes |
 | `↑/↓`, `←/→`, `Enter` | Select chats, collapse/expand projects, open a chat |
 | `/` or `f`, `r`, `p`, `m` | Search, rename, pin, set a model override for the selected chat’s agent (Claude by default) |
+| `o`, `x` | Resume the selected chat, hide the project from the list |
 | `r` in open sessions | Rename the selected running chat |
 | `?` in the sidebar | Show help |
 

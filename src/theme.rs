@@ -72,6 +72,23 @@ impl Theme {
         }
     }
 
+    /// Agent color regardless of the accent toggle.
+    pub fn agent(mut self, codex: bool) -> Style {
+        if !self.colors_enabled {
+            return Style::default();
+        }
+        self.agent = Some(codex);
+        Style::default().fg(self.accent())
+    }
+
+    pub fn near_limit(self, percent: u8, normal: Style) -> Style {
+        if percent >= 90 && self.colors_enabled {
+            self.stopped_icon().add_modifier(Modifier::BOLD)
+        } else {
+            normal
+        }
+    }
+
     pub fn usage_value(self) -> Style {
         if self.orange {
             Style::default().fg(self.accent())
@@ -310,6 +327,10 @@ mod tests {
             ("pending-codex-1", Color::Rgb(115, 226, 184)),
             ("claude-chat", Color::Rgb(217, 119, 87)),
         ];
+        for (codex, (_, color)) in [true, false].into_iter().zip(chats) {
+            assert_eq!(colored.agent(codex).fg, Some(color));
+            assert_eq!(monochrome.agent(codex), Style::default());
+        }
         for accent_toggle in [false, true] {
             let chatless = colored.with_orange(accent_toggle).for_chat(None);
             for (id, color) in chats {

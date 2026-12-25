@@ -8,6 +8,10 @@ pub enum Target {
     Artifact(PathBuf, String, String),
     Workspace(crate::saved_workspaces::Action),
     Command(char),
+    /// Toggles notifications: desktop when true, sound otherwise.
+    Notify(bool),
+    /// Confirmed closing of a working chat.
+    Close(String),
     Chat(String, PathBuf),
     /// Chat id and the task to bind it to; `None` removes the binding.
     Bind(String, Option<String>),
@@ -32,6 +36,7 @@ pub enum Kind {
     Flows,
     Workspaces,
     WorkspaceName,
+    Close,
     Commands,
     Switcher,
     Search,
@@ -62,6 +67,7 @@ impl Popup {
             Kind::Flows => "Z-flow",
             Kind::Workspaces => "Менеджер сессий",
             Kind::WorkspaceName => "Название сессии",
+            Kind::Close => "Чат ещё работает",
             Kind::Commands => "Команды",
             Kind::Switcher => "Переключить чат",
             Kind::Search => "Поиск чатов",

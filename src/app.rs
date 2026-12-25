@@ -61,6 +61,7 @@ pub struct App {
     pub status: String,
     pub help_visible: bool,
     pub help_scroll: u16,
+    pub help_query: String,
     pub help_scroll_limit: u16,
     pub folded: HashSet<(PathBuf, String)>,
     pub armed: Option<crate::flow::Arm>,
@@ -261,6 +262,18 @@ impl App {
         }
     }
 
+    pub fn open_help(&mut self) {
+        self.help_scroll = 0;
+        self.help_query.clear();
+        self.help_visible = true;
+    }
+    pub fn notification_enabled(&self, desktop: bool) -> bool {
+        if desktop {
+            self.config.desktop_notifications
+        } else {
+            self.config.sound_notifications
+        }
+    }
     pub fn toggle_notification(&mut self, desktop: bool) {
         let value = if desktop {
             &mut self.config.desktop_notifications
@@ -352,6 +365,7 @@ impl App {
             status: String::new(),
             help_visible: false,
             help_scroll: 0,
+            help_query: String::new(),
             help_scroll_limit: 0,
             folded: HashSet::new(),
             armed: None,
@@ -631,7 +645,28 @@ impl App {
         }
         if self.help_visible {
             match key {
+                KeyCode::Esc if !self.help_query.is_empty() => {
+                    self.help_query.clear();
+                    self.help_scroll = 0;
+                }
                 KeyCode::Esc | KeyCode::Char('?') => self.help_visible = false,
+                KeyCode::Backspace => {
+                    self.help_query.pop();
+                    self.help_scroll = 0;
+                }
+                KeyCode::Char(character) => {
+                    self.help_query.push(character);
+                    self.help_scroll = 0;
+                }
+                KeyCode::Home => self.help_scroll = 0,
+                KeyCode::End => self.help_scroll = self.help_scroll_limit,
+                KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(10),
+                KeyCode::PageDown => {
+                    self.help_scroll = self
+                        .help_scroll
+                        .saturating_add(10)
+                        .min(self.help_scroll_limit);
+                }
                 KeyCode::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
                 KeyCode::Down => {
                     self.help_scroll = self
@@ -669,12 +704,9 @@ impl App {
 
         match key {
             KeyCode::Char(character) if Self::shortcut_character(character) == 'q' => {
-                self.should_quit = true
+                self.status = "Выход: Alt+Q".into();
             }
-            KeyCode::Char('?') => {
-                self.help_scroll = 0;
-                self.help_visible = true;
-            }
+            KeyCode::Char('?') => self.open_help(),
             KeyCode::Char('/') => self.searching = true,
             KeyCode::Char(character) if Self::shortcut_character(character) == 'f' => {
                 self.searching = true

@@ -61,16 +61,17 @@ while True:
             return ''.join(screen(tui))
         # A reported 105% is capped rather than dropped.
         tui.wait(lambda: 'контекст 43% · 5ч 0% · 7д 100% · агенты: 1 · review' in visible())
-        assert 'Лимиты' in screen(tui)[0][:42] and 'Проекты' in screen(tui)[9][:42]
+        assert 'Лимиты' in screen(tui)[0][:42] and 'Проекты' in screen(tui)[11][:42]
         assert 'Модель    Test Sonnet' in screen(tui)[1][:42]
         assert 'Глубина   high' in screen(tui)[2][:42]
         assert '43%' in screen(tui)[3][:42] and 'сброс' not in screen(tui)[3][:48]
-        assert 'сброс 01.01 03:00' in screen(tui)[4][:48]
-        assert 'сброс 08.01 00:00' in screen(tui)[5][:48]
-        assert "▆"*10 in screen(tui)[3][:42] and "▆"*10 in screen(tui)[4][:42]
-        assert '100%' in screen(tui)[5][:42]
-        assert 'Codex 5ч' in screen(tui)[6][:42] and '—' in screen(tui)[6][:42]
-        assert 'Codex 7д' in screen(tui)[7][:42] and '—' in screen(tui)[7][:42]
+        assert re.search(r'сброс через \d+д', screen(tui)[5][:48])
+        assert re.search(r'сброс через \d+д', screen(tui)[6][:48])
+        assert "▆"*10 in screen(tui)[3][:42] and "▆"*10 in screen(tui)[5][:42]
+        assert "───" in screen(tui)[4][:42] and "───" in screen(tui)[7][:42]
+        assert '100%' in screen(tui)[6][:42]
+        assert 'Codex 5ч' in screen(tui)[8][:42] and '—' in screen(tui)[8][:42]
+        assert 'Codex 7д' in screen(tui)[9][:42] and '—' in screen(tui)[9][:42]
         cursor_start = len(tui.data)
         tui.send("\x1bн".encode())
         tui.wait(lambda: b"\x1b]12;#D97757\x1b\\" in tui.data[cursor_start:])
@@ -81,7 +82,7 @@ while True:
         tui.wait(lambda: b"\x1b]112\x1b\\" in tui.data[cursor_start:])
         tui.wait(lambda: 'Акцент: палитра терминала' in visible())
         assert not json.loads(config.read_text())['orange_accent']
-        assert "Claude 5ч" in screen(tui)[4][:42] and "Claude 7д" in screen(tui)[5][:42]
+        assert "Claude 5ч" in screen(tui)[5][:42] and "Claude 7д" in screen(tui)[6][:42]
         tui.send('\x1bш'.encode())
         tui.wait(lambda: 'Лимиты' in visible() and 'Агенты · 1' in visible())
         assert 'Контекст' in visible() and '43%' in visible() and 'Claude 5ч' in visible()
@@ -169,20 +170,28 @@ while True:
         tui.send(b'n\r')
         tui.wait(lambda: len(records(launches))==count+1)
         fresh=records(launches)[-1]['id']
-        tui.wait(lambda: 'Новый чат' in screen(tui)[11][:48])
+        tui.wait(lambda: 'Новый чат' in screen(tui)[13][:48])
         assert json.loads(config.read_text())['session_projects'][fresh]==str(root/'project')
         tui.send(b'z')
         tui.wait(lambda: labels(tui,'TITLE_ONLY_NEW')==(True,True,True))
-        assert 'TITLE_ONLY_NEW' in screen(tui)[11][:48]
+        assert 'TITLE_ONLY_NEW' in screen(tui)[13][:48]
         path=root/'home/.claude/projects/test'/f'{fresh}.jsonl'
         assert all('cwd' not in json.loads(line) for line in path.read_text().splitlines())
+        # This chat never reported Stop: closing it needs a confirmation.
         tui.send(b'\x1bx')
+        tui.wait(lambda: 'Чат ещё работает' in ''.join(screen(tui)))
+        tui.send(b'\x1b')
+        tui.wait(lambda: labels(tui,'TITLE_ONLY_NEW')==(True,True,True))
+        assert alive(records(launches)[-1]['pid'])
+        tui.send(b'\x1bx')
+        tui.wait(lambda: 'Чат ещё работает' in ''.join(screen(tui)))
+        tui.send(b'\r')
         tui.wait(lambda: labels(tui,'TITLE_ONLY_NEW')==(True,False,False))
         tui.send(b'\x1bq'); tui.finish()
     finally: tui.cleanup()
     tui=Tui(env)
     try:
-        tui.wait(lambda: 'TITLE_ONLY_NEW' in screen(tui)[11][:48])
+        tui.wait(lambda: 'TITLE_ONLY_NEW' in screen(tui)[13][:48])
         assert str(root/'project') in json.loads(config.read_text())['session_projects'].values()
         tui.send(b'\x1b[B\r')
         tui.wait(lambda: labels(tui,'TITLE_ONLY_NEW')==(True,True,True))
@@ -222,7 +231,7 @@ while True:
     env.pop("CCT_USAGE", None)
 
     def row(tui, label):
-        return next((line[:48] for line in screen(tui)[:9] if label in line[:48]), '')
+        return next((line[:48] for line in screen(tui)[:11] if label in line[:48]), '')
 
     def shows(tui, *values):
         labels=('Claude 5ч','Claude 7д','Codex 5ч','Codex 7д')

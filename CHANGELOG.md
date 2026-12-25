@@ -5,6 +5,24 @@ format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+- Separate Claude and Codex limits with dividers and agent colors, and state that both percentages show usage.
+
+- Group all shortcuts by section in Alt+H, use two columns in wide windows, and show the focused panel's keys in the footer.
+
+- Switch between open chats from any panel with Alt+PageUp/PageDown.
+
+- Ask for confirmation when Alt+X would close a chat that is still working.
+
+- Jump to the next chat waiting for a reply or permission with Alt+W.
+
+- Show limits from 90% in red and the time left until each reset.
+
+- Search shortcuts by typing in Alt+H.
+
+- Move the notification toggles to the command palette. Alt+T and Alt+A now reach the CLI.
+
+- Q in the project list no longer exits; use Alt+Q.
+
 - Fixed history updates stopping after a Codex command with a non-breaking space before a state file name.
 
 - Fixed Alt+6 (new Codex chat) and Alt+letter shortcuts being taken by Kitty tab bindings in the application window.

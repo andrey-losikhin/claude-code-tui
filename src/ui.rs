@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap};
 
@@ -96,25 +96,30 @@ fn render_limits(
     });
     // A short panel has room for one line per agent only.
     let compact = limits.height < 9;
-    let mut bars = vec![("Контекст".to_owned(), usage.percentages[0], None)];
+    let divided = limits.height >= 11;
+    let mut bars = vec![("Контекст".to_owned(), usage.percentages[0], None, None)];
     if !compact {
-        for (agent, used, stored) in &agents {
+        for (codex, (agent, used, stored)) in [false, true].into_iter().zip(&agents) {
             for (index, window) in ["5ч", "7д"].into_iter().enumerate() {
-                let reset = used[index]
-                    .and(stored.reset(index))
-                    .and_then(crate::events::local_reset);
-                bars.push((format!("{agent} {window}"), used[index], reset));
+                let reset = used[index].and(stored.reset(index)).map(|reset| {
+                    let left = crate::events::until(reset, now);
+                    match crate::events::local_reset(reset).filter(|_| limits.width >= 58) {
+                        Some(date) => format!("{left:<7} · {date}"),
+                        None => left,
+                    }
+                });
+                bars.push((format!("{agent} {window}"), used[index], reset, Some(codex)));
             }
         }
     }
-    let show_reset = limits.width >= 33 && bars.iter().any(|(_, _, reset)| reset.is_some());
+    let show_reset = limits.width >= 33 && bars.iter().any(|(_, _, reset, _)| reset.is_some());
     let prefix = if limits.width >= 42 {
-        " сброс "
+        " сброс через "
     } else {
         " ↻ "
     };
     let reserve = if show_reset {
-        prefix.chars().count() as u16 + 11
+        prefix.chars().count() as u16 + if limits.width >= 58 { 21 } else { 7 }
     } else {
         0
     };
@@ -132,16 +137,32 @@ fn render_limits(
         });
         lines.push(line);
     }
-    for (name, percent, reset) in bars {
-        let mut line = Line::from(format!(" {name:<9} "));
+    let mut previous = None;
+    for (name, percent, reset, agent) in bars {
+        if divided && agent != previous {
+            let rule = "─".repeat(usize::from(limits.width.saturating_sub(4)));
+            lines.push(Line::from(Span::styled(
+                format!(" {rule}"),
+                theme.empty_bar(),
+            )));
+        }
+        previous = agent;
+        let (value_style, bar_style) = match agent {
+            Some(codex) => (theme.agent(codex), theme.agent(codex)),
+            None => (value_style, theme.project_heading().patch(value_style)),
+        };
+        let mut line = Line::from(Span::styled(
+            format!(" {name:<9} "),
+            agent.map(|_| value_style).unwrap_or_default(),
+        ));
         if let Some(value) = percent {
             let filled = usize::from(value.min(100)) * width / 100;
-            line.push_span(Span::styled(
-                "▆".repeat(filled),
-                theme.project_heading().patch(value_style),
-            ));
+            line.push_span(Span::styled("▆".repeat(filled), bar_style));
             line.push_span(Span::styled("▆".repeat(width - filled), theme.empty_bar()));
-            line.push_span(Span::styled(format!(" {value:>3}%"), value_style));
+            line.push_span(Span::styled(
+                format!(" {value:>3}%"),
+                theme.near_limit(value, value_style),
+            ));
         } else {
             line.push_span("—");
         }
@@ -152,12 +173,15 @@ fn render_limits(
         lines.push(line);
     }
     if compact {
-        for (agent, used, _) in &agents {
-            let mut line = Line::from(format!(" {agent:<9} "));
+        for (codex, (agent, used, _)) in [false, true].into_iter().zip(&agents) {
+            let value_style = theme.agent(codex);
+            let mut line = Line::from(Span::styled(format!(" {agent:<9} "), value_style));
             for (label, value) in ["5ч ", " · 7д "].into_iter().zip(used) {
                 line.push_span(label);
                 line.push_span(match value {
-                    Some(value) => Span::styled(format!("{value}%"), value_style),
+                    Some(value) => {
+                        Span::styled(format!("{value}%"), theme.near_limit(*value, value_style))
+                    }
                     None => Span::raw("—"),
                 });
             }
@@ -171,7 +195,7 @@ fn render_limits(
             .iter()
             .any(|(_, used, _)| used.iter().any(Option::is_some));
     let title = if known {
-        "Лимиты"
+        "Лимиты · использовано"
     } else {
         "Лимиты · нет данных CLI"
     };
@@ -257,7 +281,11 @@ pub fn render(
         .areas::<2>(columns[0]);
     let active = open_sessions.iter().find(|s| s.active);
     if left_areas[0].height >= 10 && left_areas[0].width >= 20 && crate::config::usage_enabled() {
-        let rows = if left_areas[0].height < 20 { 7 } else { 9 };
+        let rows = match left_areas[0].height {
+            0..20 => 7,
+            20..24 => 9,
+            _ => 11,
+        };
         let [limits, projects] =
             Layout::vertical([Constraint::Length(rows), Constraint::Min(3)]).areas(left_areas[0]);
         render_limits(
@@ -522,7 +550,7 @@ pub fn render(
                 "Выберите чат в списке и нажмите Enter."
             }),
             Line::from(""),
-            Line::from("Папка выбирается в окне нового чата; q — выход."),
+            Line::from("Папка выбирается в окне нового чата. Alt+Q - выход."),
         ],
     };
     let chat_title = active
@@ -587,49 +615,19 @@ pub fn render(
     }
 
     let footer = Paragraph::new(format!(
-        "{}{}{}  ·  Alt+Space меню · Alt+N новый чат · Alt+6 Codex · Alt+M заметка · Alt+стрелки панели · Alt+X закрыть · Alt+Q выход",
+        "{}{}{}  ·  {}",
         crate::flow::footer(app, active.map(|a| a.id.as_str())),
         app.performance,
-        app.status
+        app.status,
+        crate::help::footer(app)
     ));
     frame.render_widget(footer, areas[1]);
 
     if app.help_visible {
         let popup = centered_rect(86, 92, frame.area());
-        let mut help_lines = vec![
-            Line::from("Alt+←/→/↑/↓ переход между панелями · мышь: клик и колесо"),
-            Line::from("Alt+Space или Alt+5 меню z-flow · в проектах также пробел"),
-            Line::from("Alt+M/Ь открыть/скрыть заметку · Alt+↓ фокус nvim"),
-            Line::from("В nvim :w сохранить · :wq закрыть · ✎ в списке означает заметку"),
-            Line::from("Скрытие сохраняет буфер · при выходе nvim спросит о сохранении"),
-            Line::from("↑/↓ в сессиях выбрать чат · Enter открыть диалог"),
-            Line::from("Alt+X/Ч закрыть только активный чат · Alt+Q/Й выйти из TUI"),
-            Line::from("↑/↓ выбрать · ←/→ свернуть или развернуть проект"),
-            Line::from("f или / поиск · r переименовать чат"),
-            Line::from("p закрепить чат · x скрыть проект · m model override"),
-            Line::from("Enter раскрыть папку / открыть выбранный чат"),
-            Line::from("o возобновить · n / Alt+N/Т новый чат: выбор папки"),
-            Line::from("В окне нового чата: ↑/↓ выбор · Enter запуск · Tab браузер"),
-            Line::from("В браузере: Enter/→ вниз · ←/Backspace вверх · Space выбрать"),
-            Line::from("q выйти из списка · Tab из списка в диалог"),
-            Line::from(""),
-            Line::from("Esc / ? закрыть · ↑/↓ прокрутка при узком окне"),
-        ];
-        help_lines.splice(
-            0..0,
-            crate::commands::COMMANDS
-                .iter()
-                .map(|command| Line::from(format!("{} — {}", command.shortcut(), command.label))),
-        );
-        app.help_scroll_limit = help_scroll_limit(popup, &help_lines);
+        app.help_scroll_limit =
+            crate::help::render(frame, popup, app.help_scroll, &app.help_query, theme);
         app.help_scroll = app.help_scroll.min(app.help_scroll_limit);
-        let help = Paragraph::new(help_lines)
-            .alignment(Alignment::Left)
-            .wrap(Wrap { trim: false })
-            .scroll((app.help_scroll, 0))
-            .block(Block::bordered().title("Справка по клавишам"));
-        frame.render_widget(Clear, popup);
-        frame.render_widget(help, popup);
     }
     let picker = app
         .new_chat_dialog
@@ -841,18 +839,6 @@ fn flow_row(head: &str, stage: Option<&str>, thousands: u64, width: usize) -> St
         (kept.chars().count() >= 2).then(|| format!(" · {kept}…"))
     });
     format!("{head}{}{tail}", stage.unwrap_or_default())
-}
-
-fn help_scroll_limit(popup: Rect, lines: &[Line<'_>]) -> u16 {
-    let width = usize::from(popup.width.saturating_sub(2)).max(1);
-    let content_height = popup.height.saturating_sub(2);
-    let rendered_height: usize = lines
-        .iter()
-        .map(|line| line.width().div_ceil(width).max(1))
-        .sum();
-    rendered_height
-        .saturating_sub(usize::from(content_height))
-        .min(usize::from(u16::MAX)) as u16
 }
 
 pub fn flow_keys(frame: &mut Frame, app: &App, theme: Theme) {

@@ -79,6 +79,11 @@ pub const COMMANDS: &[Command] = &[
         label: "Предыдущий чат",
     },
     Command {
+        key: 'w',
+        russian: 'ц',
+        label: "Следующий чат, ждущий ответа",
+    },
+    Command {
         key: 'f',
         russian: 'а',
         label: "Поиск чатов · названия / всё содержимое",
@@ -122,16 +127,6 @@ pub const COMMANDS: &[Command] = &[
         key: 'd',
         russian: 'в',
         label: "Развернуть / восстановить чат",
-    },
-    Command {
-        key: 't',
-        russian: 'е',
-        label: "Включить / выключить desktop уведомления",
-    },
-    Command {
-        key: 'a',
-        russian: 'ф',
-        label: "Включить / выключить звук уведомлений",
     },
     Command {
         key: 'i',
