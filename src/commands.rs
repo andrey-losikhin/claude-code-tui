@@ -64,6 +64,11 @@ pub const COMMANDS: &[Command] = &[
         label: "Новый чат",
     },
     Command {
+        key: '6',
+        russian: '6',
+        label: "Новый чат Codex",
+    },
+    Command {
         key: 's',
         russian: 'ы',
         label: "Быстро переключить чат",

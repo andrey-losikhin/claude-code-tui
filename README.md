@@ -1,3 +1,5 @@
+<img src="assets/vertuhai.svg" width="420" alt="VertuhAI">
+
 # Claude Code TUI
 
 [![CI](https://github.com/andrey-losikhin/claude-code-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/andrey-losikhin/claude-code-tui/actions/workflows/ci.yml)
@@ -36,7 +38,9 @@ switch between running sessions, and edit per-chat Markdown notes in Neovim.
 The TUI does not call Anthropic's API or store account tokens. The chat border shows elapsed prompt time and up to three active agents from CLI hooks.
 Run `CCT_USAGE=1 claude-code-tui` to show the active model, session reasoning effort, context and five-hour and weekly
 usage when provided. This replaces the CLI statusLine for these sessions only.
-Leave it unset to keep your own statusLine. Reset dates and times use the local time zone when provided by the CLI. Missing values in the sidebar appear as —.
+Create an empty `usage-enabled` file next to `config.json` to enable it across launches. `CCT_USAGE=0` overrides the file and keeps your own statusLine. Reset dates and times use the local time zone when provided by the CLI. Missing values in the sidebar appear as —.
+
+Limits for Claude and Codex are shown together, even with no chat open. The last known Claude values are kept in `limits.json` next to `config.json`; Codex values come from its history. Once a window resets, its percentage becomes — until new data arrives. Short terminals show one line per agent.
 
 ## Requirements
 
@@ -66,7 +70,7 @@ without network access, set `CARGO_NET_OFFLINE=true`.
 ## Install in the application menu
 
 ```sh
-./install.sh                         # chooses Ghostty, then Kitty
+./install.sh                         # chooses Kitty, then Ghostty
 ./install.sh --terminal kitty        # choose explicitly
 ./install.sh --no-build              # install an existing release build
 ```
@@ -80,14 +84,17 @@ Claude authentication and terminal/Neovim configuration are not modified.
 ## Keyboard and mouse
 
 Global Alt shortcuts work from an active chat and use the equivalent Russian
-keyboard keys. The Ghostty/Kitty launchers override Alt+1…4 tab bindings for
-this application window so the keys reach the TUI in either keyboard layout. For `--terminal here`,
+keyboard keys. The Ghostty/Kitty launchers override Alt+1…4 and Alt+6 tab bindings for
+this application window so the keys reach the TUI in either keyboard layout. The Kitty launcher
+also releases Alt+letter bindings used by the TUI, except Alt+V. For `--terminal here`,
 existing terminal/window-manager bindings can still intercept them.
 
 | Key | Action |
 | --- | --- |
 | `Alt+1 / 2 / 3 / 4` | Projects / dialogue / open sessions / note (creates or shows it) |
 | `Alt+←/→/↑/↓` | Move between panels according to their position |
+| `Alt+6` | New Codex chat in a directory you choose |
+| `Alt+Space → N` | Choose an agent (Tab switches Claude and Codex, Enter opens the directory picker) |
 | `Alt+N` / `Alt+Т` | New chat: select a project directory |
 | `Alt+O` / `Alt+Щ` | Named workspace session manager |
 | `Alt+S` / `Alt+Ы` | Chat search: open and recent chats |
@@ -102,9 +109,9 @@ existing terminal/window-manager bindings can still intercept them.
 | `Alt+D` / `Alt+В` | Maximize/restore the chat |
 | `Alt+T` / `Alt+Е` | Toggle desktop notifications (off by default) |
 | `Alt+A` / `Alt+Ф` | Toggle sound notifications (off by default) |
-| `Alt+X` / `Alt+Ч` | Stop only the active Claude session and return to projects |
+| `Alt+X` / `Alt+Ч` | Stop only the active chat and return to projects |
 | `Alt+M` / `Alt+Ь` | Create/show/hide the active chat's Neovim note |
-| `Alt+Y` / `Alt+Н` | Toggle orange accents or restore the terminal palette. The choice is saved. |
+| `Alt+Y` / `Alt+Н` | Toggle agent accents (orange for Claude, mint for Codex) or restore the terminal palette. With a chat open, the focused panel border always uses the agent color. The choice is saved. |
 | `Alt+I` / `Alt+Ш` | Toggle the agents sidebar. With `CCT_USAGE=1`, limits appear above Projects independently when space permits. |
 | `Alt+G` / `Alt+П` | Files and Git in the right sidebar |
 | `Alt+P` / `Alt+З` | Project tools in Neovim (active chat) |
@@ -113,11 +120,11 @@ existing terminal/window-manager bindings can still intercept them.
 | `Alt+C` / `Alt+С` | Toggle TUI selection versus forwarding drags to CLI/Neovim |
 | `Alt+Q` / `Alt+Й` | Exit; Neovim asks about unsaved notes |
 | `↑/↓`, `←/→`, `Enter` | Select chats, collapse/expand projects, open a chat |
-| `/` or `f`, `r`, `p`, `m` | Search, rename, pin, set a model override in the sidebar |
+| `/` or `f`, `r`, `p`, `m` | Search, rename, pin, set a model override for the selected chat’s agent (Claude by default) |
 | `r` in open sessions | Rename the selected running chat |
 | `?` in the sidebar | Show help |
 
-Expanded project folders initially show up to 10 chats in the existing pinned/
+Expanded project folders initially show up to 10 chats or task groups in the existing pinned/
 recent order. Select “Показать ещё” with Enter or click it to reveal the next 10;
 “Показать меньше” returns to the first 10. Collapsing a project resets its limit.
 Sidebar search shows all matching chats, regardless of this limit. Alt+Z/Я
@@ -161,6 +168,38 @@ Desktop alerts require `notify-send`; both alert options are opt-in and saved.
 Notifications contain no chat text. The private local hook socket is removed on
 normal exit; hook payload text is neither persisted nor forwarded to it.
 
+### z-flow tasks
+
+Alt+N defaults to Claude. For Codex, install `codex` on PATH. Each CLI handles its own login and permission prompts. Codex history comes from `$CODEX_HOME/sessions` (usually `~/.codex/sessions`). Restoring a new thread requires its open rollout file to be visible via Linux /proc. Five-hour and weekly limits appear when token_count provides them.
+
+The installed Kitty launcher shows the Claude logo and the OpenAI mark for Codex ([credits](assets/cct-agents.LICENSE)). Other terminals and launchers without the CCT Agents font show agent names.
+
+`Alt+Space → D` continues a task in Claude and `Alt+Space → X` in Codex. Switching agents passes a reference to the task state without copying the conversation. Supported files are `.docs/tasks/<slug>/flow-state.md` and `.docs/tasks/zc-<slug>/state.md`. When both exist, the TUI shows when each was modified and asks which one to continue from. The choice is not remembered, and Esc cancels the launch.
+
+**Alt+Space → T / Е** opens live chat previews. Space toggles full-width preview. Use `j/k` (`о/л`) down/up, `gg` (`пп`) first, `G` (`П`) last, `u/d` (`г/в`) up/down ten, optionally with Ctrl. `l` (`д`) or Enter activates the chat. `x` (`ч`) or Delete closes it immediately. Closing the active chat activates a neighbour. `h/q` (`р/й`) or Esc leaves the panel.
+
+Press **Alt+Space**, then choose a menu key. You can keep Alt held while choosing. In Projects, Space alone also opens it. If the desktop intercepts Alt+Space, use Alt+5. Esc cancels. Ordinary spaces still type in Claude and search, and Neovim keeps its own mappings.
+
+| Key after prefix | Action |
+|---|---|
+| D / В | Continue in a fresh Claude chat |
+| X / Ч | Continue in a fresh Codex chat |
+| S / Ы | List tasks |
+| A / Ф | Toggle one-shot transfer for the active chat |
+| B / И | Bind the chat to a task or remove the binding |
+| F / А in search | Toggle task filter |
+| C / С in search | Copy continuation command |
+
+Task headers show the chat count, the task stage and the context size of the latest chat that reported one. Tree branches end at the last chat in each group. Enter on a sidebar task folds or expands its chats. `Alt+Space → D` starts a fresh interactive chat in the selected task's directory (active chat in the dialogue pane). The original stays open. `Alt+Space → S` lists detected tasks, stages and chat counts. Enter opens actions, read-only Markdown snapshots (up to 512 KiB) and chat history. These keys leave Neovim alone.
+
+`Alt+Space → B` binds a chat to a task from its project's `.docs/tasks`: the one selected in Projects, otherwise the active one. A manual binding overrides the detected task and survives restarts. “Отвязать” (unbind) restores the detected task.
+
+`Alt+Space → A` arms or cancels one automatic transfer, normally to the same agent. Switching chats cancels it. Claude warns at 120k input tokens and transfers at 170k. Codex uses 80k and 120k, capped at 55% and 75% of the known context window respectively. Transfer requires a newly completed response, an explicit saved-state handoff and a fresh state file with a next action. For manual continuation, check the state and choose D or X after the prefix.
+
+Once the current agent has used at least 90% of its five-hour limit, the hint offers the other agent and an armed transfer opens it without waiting for the token threshold. If the other agent is also near its five-hour limit, has used up its weekly one or is not installed, the agent does not change. This requires usage display to be enabled. If a task has two state files, the transfer is cancelled with a status message. A chat started with the text “Продолжи задачу …” may not produce the exact handoff phrase. Continue manually in that case.
+
+In Alt+F or Alt+S, `Alt+Space → F` toggles the selected project and z-flow task filter, clearing the query. `Alt+Space → C` copies the selected agent’s continuation prompt for manual use in a fresh chat. The latest recognized user command takes priority. Without one, the TUI uses an explicit saved-state handoff or a Write/Edit call for this project’s `.docs/tasks/<slug>/flow-state.md`. Conflicting hints leave the chat ungrouped. Titles are preserved.
+
 Alt+F and Alt+S share the same table and start with **chat titles only**, including open chats that have no saved
 transcript yet. Click the checkbox “По всему содержимому”, or press Tab then
 Space, to include saved messages and notes. Results are grouped into one table
@@ -189,6 +228,13 @@ Drag with the left mouse button **inside the chat** to select across lines. The
 selection stays within the chat viewport, including when the pointer crosses a
 panel boundary. Releasing the button copies the text automatically. Sidebar
 clicks still select projects/chats; the wheel scrolls the focused viewport.
+
+Ctrl+left-click a visible project file path in chat (e.g. `src/main.rs:42` or `src/main.rs#L42`) to edit it in Neovim with your own configuration. Use `:wq` to save and return or `:q` to close an unchanged file. Only existing files inside the active project are opened. Hidden link targets are not available.
+
+Double-click a word or triple-click a paragraph to copy it. Click ⧉ on the right
+border to copy a visible quote, fenced code block or consecutive numbered code
+lines (`1 │ …`). Copied text flashes for half a second. Shift-drag preserves the
+displayed line breaks and quote bars if your terminal forwards Shift to the TUI.
 
 Use `:w`, `:wq` and other normal Neovim commands in notes. In output viewing,
 `:q` or `Alt+B` returns to the workspace. The output file is a temporary plain
@@ -237,7 +283,7 @@ on disk. Saved workspaces retain the TUI layout, not Neovim tabs or shell jobs.
 | Symptom | What to check |
 | --- | --- |
 | Installed window still uses old controls | Re-run `./install.sh`, close the old TUI and reopen **Claude Code TUI**. |
-| Alt+1…4 switches terminal tabs | Use the desktop launcher or `./run.sh --terminal ghostty` / `kitty`; these supply window-specific overrides. Direct launches inherit terminal bindings. Check window-manager shortcuts too. |
+| Alt+1…4, Alt+6 or an Alt+letter key triggers a terminal action | Use the desktop launcher or `./run.sh --terminal ghostty` / `kitty`; these supply window-specific overrides. Direct launches inherit terminal bindings. Check window-manager shortcuts too. |
 | Chat status remains unknown | Status needs Claude command hooks; managed policy, disabled hooks or CLI compatibility can prevent events. The TUI does not override that policy. |
 | A search result is missing | Search reads saved text/Markdown, excludes tools/subagents and unsaved buffers, and reports skipped files and bounds in the popup. |
 | System rustc fails before compilation | run/install try an already installed rustup stable. A working toolchain is required; scripts do not repair system libraries or silently download a fallback. |

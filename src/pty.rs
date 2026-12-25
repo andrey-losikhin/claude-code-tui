@@ -1,6 +1,10 @@
+mod copy;
+mod file_link;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
 
@@ -29,6 +33,7 @@ struct ManagedSession {
 struct Viewport {
     size: (u16, u16),
     cells: Vec<Option<vt100::Cell>>,
+    wrapped: Vec<bool>,
     cursor: Option<(u16, u16)>,
     style: SetCursorStyle,
 }
@@ -45,6 +50,7 @@ impl Viewport {
         Self {
             size: (rows, cols),
             cells,
+            wrapped: (0..rows).map(|row| screen.row_wrapped(row)).collect(),
             cursor: (!screen.hide_cursor() && screen.scrollback() == 0)
                 .then(|| screen.cursor_position()),
             style: cursor_style(screen),
@@ -125,40 +131,49 @@ impl vt100::Callbacks for CursorState {
 /// so a child that stops reading stdin cannot freeze the whole UI.
 struct InputWriter {
     queue: SyncSender<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
 }
 
 impl InputWriter {
     fn spawn(mut writer: Box<dyn Write + Send>) -> Self {
         let (queue, receiver) = mpsc::sync_channel::<Vec<u8>>(512);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let pending = queued.clone();
         thread::spawn(move || {
             while let Ok(bytes) = receiver.recv() {
-                if writer
-                    .write_all(&bytes)
-                    .and_then(|()| writer.flush())
-                    .is_err()
-                {
+                let result = writer.write_all(&bytes).and_then(|()| writer.flush());
+                pending.fetch_sub(bytes.len(), Ordering::Relaxed);
+                if result.is_err() {
                     break;
                 }
             }
         });
-        Self { queue }
+        Self { queue, queued }
     }
 
     fn send(&self, bytes: &[u8]) -> io::Result<()> {
-        for chunk in bytes.chunks(4096) {
-            self.queue
-                .try_send(chunk.to_vec())
-                .map_err(|error| match error {
-                    TrySendError::Full(_) => io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "процесс не читает ввод, очередь переполнена",
-                    ),
-                    TrySendError::Disconnected(_) => {
-                        io::Error::new(io::ErrorKind::BrokenPipe, "процесс закрыл ввод")
-                    }
-                })?;
+        // A bracketed paste must enter the queue with its closing marker.
+        const LIMIT: usize = 512 * 4096;
+        let full = || {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Ввод не отправлен: превышен лимит очереди PTY",
+            )
+        };
+        // Only the UI enqueues input. The writer can only reduce this count.
+        if bytes.len() > LIMIT - self.queued.load(Ordering::Relaxed) {
+            return Err(full());
         }
-        Ok(())
+        self.queued.fetch_add(bytes.len(), Ordering::Relaxed);
+        self.queue.try_send(bytes.to_vec()).map_err(|error| {
+            self.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+            match error {
+                TrySendError::Full(_) => full(),
+                TrySendError::Disconnected(_) => {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "процесс закрыл ввод")
+                }
+            }
+        })
     }
 }
 
@@ -177,10 +192,20 @@ pub struct PtyManager {
     order: Vec<String>,
     active: Option<String>,
     selection: Option<DragSelection>,
+    flash: Option<(std::time::Instant, DragSelection)>,
+    click: Option<copy::Click>,
+    raw_drag: bool,
     next_background: usize,
     backlog: bool,
     fresh: bool,
     pub hook_settings: Option<String>,
+}
+
+#[derive(PartialEq)]
+enum CopyMode {
+    Prose,
+    Code,
+    Raw,
 }
 
 struct DragSelection {
@@ -241,31 +266,125 @@ impl DragSelection {
         Some((first, last))
     }
 
-    fn text(&self) -> String {
-        let (rows, _) = self.screen.size;
-        (0..rows)
-            .filter_map(|row| {
-                let (start, end) = self.range(row)?;
-                let mut text = String::new();
-                let mut next = start;
-                for col in start..end {
-                    let Some(cell) = self.screen.cell(row, col) else {
-                        continue;
-                    };
-                    if cell.has_contents() && !cell.is_wide_continuation() {
-                        text.extend(std::iter::repeat_n(
-                            ' ',
-                            usize::from(col.saturating_sub(next)),
-                        ));
-                        text.push_str(cell.contents());
-                        next = col + if cell.is_wide() { 2 } else { 1 };
-                    }
-                }
-                Some(text)
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+    // Inspect the entire row even if the drag stops inside a table cell.
+    fn quote_prefix_end(&self, row: u16) -> Option<u16> {
+        let cols = self.screen.size.1;
+        let at = |col| {
+            self.screen
+                .cell(row, col)
+                .map_or("", |cell| cell.contents())
+        };
+        let bar = (0..cols).find(|&col| !at(col).trim().is_empty())?;
+        if !matches!(at(bar), "│" | "┃" | "▎" | "▏" | "▌" | "▍")
+            || !at(bar + 1).trim().is_empty()
+            || (bar + 1..cols).any(|col| matches!(at(col), "│" | "┃" | "┆" | "┊"))
+        {
+            return None;
+        }
+        Some(bar.saturating_add(2))
     }
+
+    fn text(&self) -> String {
+        self.text_mode(CopyMode::Prose)
+    }
+
+    fn text_mode(&self, mode: CopyMode) -> String {
+        let (rows, _) = self.screen.size;
+        let mut output = String::new();
+        let mut previous_end = None;
+        for row in 0..rows {
+            let Some((start, end)) = self.range(row) else {
+                continue;
+            };
+            let mut text = String::new();
+            let prefix = (mode == CopyMode::Prose)
+                .then(|| self.quote_prefix_end(row))
+                .flatten();
+            let quote = prefix.is_some();
+            let start = start.max(prefix.unwrap_or(0));
+            let mut next = start;
+            for col in start..end {
+                let Some(cell) = self.screen.cell(row, col) else {
+                    continue;
+                };
+                if cell.has_contents() && !cell.is_wide_continuation() {
+                    text.extend(std::iter::repeat_n(
+                        ' ',
+                        usize::from(col.saturating_sub(next)),
+                    ));
+                    text.push_str(cell.contents());
+                    next = col + if cell.is_wide() { 2 } else { 1 };
+                }
+            }
+            if quote {
+                let trimmed = text.trim_end_matches(' ').len();
+                next = next.saturating_sub((text.len() - trimmed) as u16);
+                text.truncate(trimmed);
+            }
+            if let Some(last) = previous_end
+                && (mode == CopyMode::Raw || !self.screen.wrapped[usize::from(row - 1)])
+            {
+                // Claude can also lay out prose with explicit line breaks.
+                // Only join when the next word would not fit on the previous row.
+                let rest = text.trim_start();
+                let word = rest.split_whitespace().next().unwrap_or_default();
+                let free = usize::from(self.screen.size.1.saturating_sub(last));
+                // Claude leaves a right margin and can explicitly paint padding spaces.
+                let quoted_wrap = quote
+                    && free <= 20
+                    && self.quote_prefix_end(row - 1).is_some()
+                    && free <= word.chars().count() + 3
+                    && rest.starts_with(char::is_alphanumeric)
+                    && !rest
+                        .starts_with(|c: char| c.is_ascii_digit() && word.ends_with(['.', ')']))
+                    && !output.ends_with(['\n', ':'])
+                    && !output.is_empty();
+                if quoted_wrap
+                    || mode == CopyMode::Prose
+                        && free < word.chars().count() + 1
+                        && free <= 16
+                        && text.len() - rest.len() <= 2
+                        && rest.starts_with(char::is_lowercase)
+                        && output.ends_with(|c: char| c.is_alphabetic() || c == ',')
+                        && output.lines().next_back().is_some_and(|line| {
+                            line.split_whitespace().nth(3).is_some()
+                                && !line.starts_with("    ")
+                                && !line.contains(['=', '{', '}', ';', '|', '`'])
+                        })
+                {
+                    output.push(' ');
+                    text.drain(..text.len() - rest.len());
+                } else {
+                    output.push('\n');
+                }
+            }
+            output.push_str(&text);
+            previous_end = Some(next);
+        }
+        output
+    }
+}
+
+fn npm_bin() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".local/share/npm-global/bin"))
+}
+
+/// Whether a chat with this agent can be started, looking where `spawn` looks.
+pub fn agent_installed(codex: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let name = if codex { "codex" } else { "claude" };
+    std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .chain(npm_bin().filter(|_| codex))
+        .any(|dir| {
+            dir.join(name)
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
 }
 
 impl PtyManager {
@@ -274,7 +393,7 @@ impl PtyManager {
         id: Option<&str>,
         title: String,
         project_path: &Path,
-        resume_id: Option<&str>,
+        launch: Launch<'_>,
         model: Option<&str>,
         size: Rect,
     ) -> io::Result<String> {
@@ -292,19 +411,50 @@ impl PtyManager {
         let session_id = id
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if matches!(launch, Launch::Codex(_)) || crate::codex::is_codex(&session_id) {
+            let mut command = CommandBuilder::new("codex");
+            // Desktop launchers may not inherit the shell's npm prefix.
+            if let Some(npm) = npm_bin().filter(|npm| npm.join("codex").is_file())
+                && let Some(path) = std::env::var_os("PATH")
+                && let Ok(paths) = std::env::join_paths(std::env::split_paths(&path).chain([npm]))
+            {
+                command.env("PATH", paths);
+            }
+            if let Some(model) = model {
+                command.arg(format!("--model={model}"));
+            }
+            command.cwd(project_path);
+            let key = if matches!(launch, Launch::New) && session_id.starts_with("pending-codex-") {
+                session_id
+            } else if let Launch::Codex(prompt) = launch {
+                if let Some(text) = prompt {
+                    command.arg(text);
+                }
+                format!("pending-codex-{session_id}")
+            } else {
+                let native = crate::codex::native(&session_id)
+                    .ok_or_else(|| io::Error::other("Codex ещё не записал ID"))?;
+                command.args(["resume", native]);
+                session_id
+            };
+            return self.spawn_session(key, title, project_path, command, size);
+        }
         let mut command = CommandBuilder::new("claude");
         command.cwd(project_path);
         if let Some(settings) = &self.hook_settings {
             command.arg("--settings");
             command.arg(settings);
         }
-        if let Some(resume_id) = resume_id {
+        if let Launch::Resume(resume_id) = launch {
             command.arg(format!("--resume={resume_id}"));
         } else {
             command.arg(format!("--session-id={session_id}"));
         }
         if let Some(model) = model {
             command.arg(format!("--model={model}"));
+        }
+        if let Launch::Flow(slug, source) = launch {
+            command.arg(crate::flow::prompt(project_path, slug, false, source)?);
         }
         self.spawn_session(session_id, title, project_path, command, size)
     }
@@ -520,6 +670,60 @@ impl PtyManager {
         Ok(session_id)
     }
 
+    pub fn bind_codex(
+        &mut self,
+        history: &[crate::sessions::Session],
+        mut rebind: impl FnMut(&str, &str),
+    ) {
+        for old in self
+            .order
+            .iter_mut()
+            .filter(|id| id.starts_with("pending-codex-"))
+        {
+            let Some(session) = self.sessions.get(old) else {
+                continue;
+            };
+            let Some(path) = session.child.process_id().and_then(crate::codex::rollout) else {
+                continue;
+            };
+            let Some(s) = history.iter().find(|s| {
+                s.codex.is_some()
+                    && s.history_path.as_ref().is_some_and(|p| {
+                        p == &path
+                            || (p.file_name() == path.file_name()
+                                && p.canonicalize().ok().as_ref() == Some(&path))
+                    })
+            }) else {
+                continue;
+            };
+            if self.sessions.contains_key(&s.id) {
+                continue;
+            }
+            if self.active.as_ref() == Some(old) {
+                self.active = Some(s.id.clone());
+            }
+            let session = self.sessions.remove(old).unwrap();
+            self.sessions.insert(s.id.clone(), session);
+            rebind(old, &s.id);
+            *old = s.id.clone();
+        }
+    }
+
+    pub fn rebind_tool(&mut self, old: &str, new: &str) {
+        if self.sessions.contains_key(new) {
+            return;
+        }
+        if let Some(session) = self.sessions.remove(old) {
+            self.sessions.insert(new.into(), session);
+            if let Some(id) = self.order.iter_mut().find(|id| *id == old) {
+                *id = new.into();
+            }
+            if self.active.as_deref() == Some(old) {
+                self.active = Some(new.into());
+            }
+        }
+    }
+
     pub fn active_id(&self) -> Option<&str> {
         self.active.as_deref()
     }
@@ -602,8 +806,11 @@ impl PtyManager {
         let Some(id) = self.active.clone() else {
             return Ok(None);
         };
-        let Some(session) = self.sessions.get_mut(&id) else {
-            self.active = None;
+        self.close_id(&id)
+    }
+
+    pub fn close_id(&mut self, id: &str) -> io::Result<Option<String>> {
+        let Some(session) = self.sessions.get_mut(id) else {
             return Ok(None);
         };
 
@@ -611,10 +818,12 @@ impl PtyManager {
             terminate(vec![&mut session.child]);
         }
 
-        self.sessions.remove(&id);
-        self.order.retain(|session_id| session_id != &id);
-        self.active = None;
-        Ok(Some(id))
+        self.sessions.remove(id);
+        self.order.retain(|session_id| session_id != id);
+        if self.active_id() == Some(id) {
+            self.active = None;
+        }
+        Ok(Some(id.to_owned()))
     }
 
     /// True when the last drain stopped on its time budget with output still queued.
@@ -746,7 +955,7 @@ impl PtyManager {
                 || selection.area.x != area.x.saturating_add(1)
                 || selection.area.y != area.y.saturating_add(1)
         }) {
-            self.selection = None;
+            self.clear_selection();
         }
         for session in self.sessions.values_mut() {
             if screen_size(session.parser.screen()) != (rows, cols) {
@@ -766,7 +975,7 @@ impl PtyManager {
     }
 
     pub fn send_key(&mut self, key: KeyEvent) -> io::Result<()> {
-        self.selection = None;
+        self.clear_selection();
         let application_cursor = self
             .active
             .as_ref()
@@ -779,7 +988,7 @@ impl PtyManager {
     }
 
     pub fn send_paste(&mut self, text: &str) -> io::Result<()> {
-        self.selection = None;
+        self.clear_selection();
         let bracketed = self
             .active
             .as_ref()
@@ -821,6 +1030,8 @@ impl PtyManager {
 
     pub fn clear_selection(&mut self) {
         self.selection = None;
+        self.flash = None;
+        self.click = None;
     }
 
     pub fn select_mouse(&mut self, mouse: MouseEvent, area: Rect) -> (bool, Option<String>) {
@@ -829,11 +1040,13 @@ impl PtyManager {
             .as_ref()
             .is_some_and(|selection| self.active.as_deref() != Some(&selection.id))
         {
-            self.selection = None;
+            self.clear_selection();
         }
         let inner = area.inner(ratatui::layout::Margin::new(1, 1));
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
             self.selection = None;
+            self.flash = None;
+            self.raw_drag = mouse.modifiers.contains(KeyModifiers::SHIFT);
             if inner.contains((mouse.column, mouse.row).into())
                 && let Some(session) = self.active.as_ref().and_then(|id| self.sessions.get(id))
             {
@@ -856,11 +1069,8 @@ impl PtyManager {
                 selection.dragged |= selection.start != selection.end;
                 if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
                     let selection = self.selection.take().unwrap();
-                    return if selection.dragged {
-                        (true, Some(selection.text()))
-                    } else {
-                        (false, None)
-                    };
+                    let text = self.finish_selection(selection);
+                    return (text.is_some(), text);
                 }
                 return (true, None);
             }
@@ -868,7 +1078,7 @@ impl PtyManager {
             mouse.kind,
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
         ) {
-            self.selection = None;
+            self.clear_selection();
         }
         (false, None)
     }
@@ -883,18 +1093,32 @@ impl PtyManager {
         if session.stopped.is_some() {
             return Ok(());
         }
+        // There is no interactive shell to foreground a suspended CLI.
+        if let Some(pid) = session.child.process_id()
+            && let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat"))
+            && stat
+                .rsplit(|b| *b == b')')
+                .next()
+                .is_some_and(|tail| tail.starts_with(b" T "))
+        {
+            signal_group(session.child.as_ref(), libc::SIGCONT);
+        }
         session.parser.screen_mut().set_scrollback(0);
         session.writer.send(bytes)
     }
 
     pub fn active_lines(&self) -> Vec<Line<'static>> {
-        let Some(session) = self.active.as_ref().and_then(|id| self.sessions.get(id)) else {
+        self.session_lines(self.active_id())
+    }
+
+    pub fn session_lines(&self, id: Option<&str>) -> Vec<Line<'static>> {
+        let Some(session) = id.and_then(|id| self.sessions.get(id)) else {
             return vec![Line::from("Нет активной CLI-сессии")];
         };
         let selection = self
             .selection
             .as_ref()
-            .filter(|selection| self.active.as_deref() == Some(&selection.id));
+            .filter(|selection| id == Some(&selection.id));
         let snapshot = selection.map(|selection| &selection.screen).or_else(|| {
             session
                 .parser
@@ -905,6 +1129,27 @@ impl PtyManager {
         });
         let screen = session.parser.screen();
         let (rows, cols) = snapshot.map_or_else(|| screen_size(screen), |frame| frame.size);
+        let highlight = selection.or_else(|| {
+            let (_, flash) = self.flash.as_ref()?;
+            if id != Some(&flash.id) || flash.screen.size != (rows, cols) {
+                return None;
+            }
+            // Never highlight unrelated text after a scroll or a repaint.
+            for row in 0..rows {
+                if let Some((start, end)) = flash.range(row) {
+                    for col in start..end {
+                        let current =
+                            snapshot.map_or_else(|| screen.cell(row, col), |s| s.cell(row, col));
+                        if current.map(|c| c.contents())
+                            != flash.screen.cell(row, col).map(|c| c.contents())
+                        {
+                            return None;
+                        }
+                    }
+                }
+            }
+            Some(flash)
+        });
         let mut lines = Vec::with_capacity(rows as usize + usize::from(session.stopped.is_some()));
         for row in 0..rows {
             let mut spans: Vec<Span<'static>> = Vec::new();
@@ -942,7 +1187,7 @@ impl PtyManager {
                     modifiers |= Modifier::REVERSED;
                 }
                 style = style.add_modifier(modifiers);
-                if selection.is_some_and(|selection| {
+                if highlight.is_some_and(|selection| {
                     selection.dragged
                         && selection
                             .range(row)
@@ -1001,6 +1246,7 @@ fn read_output(
     let mut buffer = [0_u8; 8192];
     loop {
         match reader.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Ok(0) | Err(_) => break,
             Ok(count) => {
                 if sender.send(buffer[..count].to_vec()).is_err() {
@@ -1289,6 +1535,55 @@ mod mouse_tests {
     }
 
     #[test]
+    fn blocked_write_counts_towards_input_limit() {
+        struct Blocked(SyncSender<()>, Receiver<()>);
+        impl Write for Blocked {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.send(()).unwrap();
+                self.1.recv().unwrap();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (started, waiting) = mpsc::sync_channel(1);
+        let (release, blocked) = mpsc::sync_channel(1);
+        let writer = InputWriter::spawn(Box::new(Blocked(started, blocked)));
+        let paste = vec![b'x'; 512 * 4096];
+        writer.send(&paste).unwrap();
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        let result = writer.send(&paste);
+        release.send(()).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn interrupted_read_keeps_streaming() {
+        struct Stream(u8);
+        impl Read for Stream {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => (&b"first "[..]).read(buf),
+                    2 => Err(io::ErrorKind::Interrupted.into()),
+                    3 => (&b"second"[..]).read(buf),
+                    _ => Ok(0),
+                }
+            }
+        }
+        let (sender, output) = mpsc::sync_channel(4);
+        read_output(Box::new(Stream(0)), sender, &thread::current());
+        let mut parser = Parser::new(dimension(3), dimension(20), 0);
+        for bytes in output {
+            parser.process(&bytes);
+        }
+        assert_eq!(parser.screen().contents(), "first second");
+    }
+
+    #[test]
     fn terminal_queries_are_answered_and_input_queue_is_bounded() {
         let mut parser =
             Parser::new_with_callbacks(dimension(10), dimension(20), 0, CursorState::default());
@@ -1297,8 +1592,20 @@ mod mouse_tests {
             parser.callbacks().replies,
             b"\x1b[1;3R\x1b[0n\x1b[?62;22c".to_vec()
         );
-        let (queue, _receiver) = mpsc::sync_channel(1);
-        let writer = InputWriter { queue };
+        let (queue, receiver) = mpsc::sync_channel(1);
+        let writer = InputWriter {
+            queue,
+            queued: Arc::default(),
+        };
+        let paste = encode_paste(&"x".repeat(4096), true);
+        writer.send(&paste).unwrap();
+        assert_eq!(receiver.try_recv().unwrap(), paste);
+        writer.queued.store(512 * 4096 - 4096, Ordering::Relaxed);
+        assert_eq!(
+            writer.send(&paste).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(receiver.try_recv().is_err());
         assert!(writer.send(b"x").is_ok());
         assert_eq!(
             writer.send(b"y").unwrap_err().kind(),
@@ -1363,6 +1670,67 @@ mod mouse_tests {
 #[cfg(test)]
 mod keyboard_tests {
     use super::*;
+
+    #[test]
+    fn copy_joins_terminal_wraps_and_wrapped_prose() {
+        let copy = |input: &str, row| {
+            let mut parser =
+                Parser::new_with_callbacks(dimension(5), dimension(20), 0, CursorState::default());
+            parser.process(input.as_bytes());
+            DragSelection {
+                id: "chat".to_owned(),
+                screen: selection_viewport(&parser),
+                area: Rect::new(0, 0, 20, 5),
+                start: (row, 19),
+                end: (0, 0),
+                dragged: true,
+            }
+            .text()
+        };
+        assert_eq!(
+            copy(
+                "  │ Проверяем код   \r\n  │ снова.\r\n  │\r\n  │ Новый абзац",
+                3
+            ),
+            "Проверяем код снова.\n\nНовый абзац"
+        );
+        assert_eq!(
+            copy("https://example.com/abc", 1),
+            "https://example.com/abc"
+        );
+        assert_eq!(
+            copy("Это текст из чата,\r\n  продолжение.\r\n\r\nНовый абзац", 3),
+            "Это текст из чата, продолжение.\n\nНовый абзац"
+        );
+        assert_eq!(
+            copy("    let x = some_var\r\n    next()", 1),
+            "    let x = some_var\n    next()"
+        );
+    }
+
+    #[test]
+    fn copy_removes_quote_bars_but_keeps_table_cells_and_paragraphs() {
+        let mut parser =
+            Parser::new_with_callbacks(dimension(5), dimension(20), 0, CursorState::default());
+        parser.process(
+            "  │ Это текст из РФ\r\n  │ продолжение\r\n  │\r\n  ▎ Абзац\r\n│ A │ B │".as_bytes(),
+        );
+        let mut selection = DragSelection {
+            id: "chat".to_owned(),
+            screen: selection_viewport(&parser),
+            area: Rect::new(0, 0, 20, 5),
+            start: (0, 0),
+            end: (4, 2),
+            dragged: true,
+        };
+        assert_eq!(
+            selection.text(),
+            "Это текст из РФ продолжение\n\nАбзац\n│ A"
+        );
+        selection.start = (0, 8);
+        selection.end = (1, 7);
+        assert_eq!(selection.text(), "текст из РФ прод");
+    }
 
     #[test]
     fn mouse_selection_is_linewise_reversible_clamped_and_unicode_safe() {
@@ -1496,4 +1864,11 @@ mod keyboard_tests {
             format!("\x1b[200~{text}\x1b[201~").as_bytes()
         );
     }
+}
+
+pub enum Launch<'a> {
+    New,
+    Codex(Option<&'a str>),
+    Resume(&'a str),
+    Flow(&'a str, Option<crate::flow::StateSource>),
 }

@@ -31,6 +31,7 @@ tty.setraw(0)
 with open(os.environ['LAUNCHES'],'a') as f: f.write(json.dumps({'pid':os.getpid()})+'\\n')
 for i in range(60): os.write(1, f'LOG_LINE_{i}\\r\\n'.encode())
 os.write(1,b'\\x1b[32mCURRENT_OUTPUT\\x1b[0m')
+os.write(1,'\\x1b[6;1H│ Привет мир\\r\\n│ Вторая строка\\r\\n│\\r\\n│ Абзац\\r\\n```rust\\r\\n    foo();\\r\\n```\\r\\n1 │ if ok:\\r\\n2 │     run()'.replace('\\r','\\x1b[K\\r').encode()+b'\\x1b[K')
 while True:
     data=os.read(0,4096)
     with open(os.environ['INPUTS'],'ab') as f: f.write(data)
@@ -93,6 +94,21 @@ os.execv('/usr/bin/nvim',['nvim','--clean']+sys.argv[1:])
         start = len(tui.data)
         tui.send(b'\x1bc')
         assert b'\x1b[?1000l' not in tui.data[start:]
+        # Border buttons, raw drag and repeated clicks on a Unicode word.
+        tui.wait(lambda: '⧉' in screen(tui)[6])
+        def click(x, y):
+            return mouse(x,y)+mouse(x,y,release=True)
+        def copied(keys, expected_text):
+            count=len(records(clipboard))
+            tui.send(keys)
+            tui.wait(lambda: len(records(clipboard))>count)
+            assert records(clipboard)[-1]['text']==expected_text, records(clipboard)[-1]
+        copied(click(screen(tui)[6].index('⧉')+1,7), 'Привет мир\nВторая строка\n\nАбзац')
+        copied(click(screen(tui)[10].index('⧉')+1,11), '    foo();')
+        copied(click(screen(tui)[13].index('⧉')+1,14), 'if ok:\n    run()')
+        copied(mouse(50,7,4)+mouse(57,7,36)+mouse(57,7,4,True), '│ Привет')
+        copied(click(53,7)*2, 'Привет')
+        copied(click(53,7), 'Привет мир\nВторая строка')
         # Terminal clipboard fallback contains precisely the same selected text.
         copier.write_text('#!/usr/bin/python3\nraise SystemExit(1)\n')
         start=len(tui.data)

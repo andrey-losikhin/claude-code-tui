@@ -299,7 +299,8 @@ impl NotesManager {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty()
+    !id.starts_with("pending-codex-")
+        && !id.is_empty()
         && id.len() <= 128
         && id
             .bytes()

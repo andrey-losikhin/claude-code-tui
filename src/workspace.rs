@@ -3,9 +3,16 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub enum Target {
+    Task(PathBuf, String),
+    Launch(PathBuf, String),
+    Artifact(PathBuf, String, String),
     Workspace(crate::saved_workspaces::Action),
     Command(char),
     Chat(String, PathBuf),
+    /// Chat id and the task to bind it to; `None` removes the binding.
+    Bind(String, Option<String>),
+    /// Project, task, whether it goes to Codex and the state file picked out of two.
+    State(PathBuf, String, bool, crate::flow::StateSource),
     Note(String, PathBuf),
     Search {
         id: String,
@@ -22,6 +29,7 @@ pub struct Entry {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Flows,
     Workspaces,
     WorkspaceName,
     Commands,
@@ -51,6 +59,7 @@ impl Popup {
     }
     pub fn title(&self) -> &'static str {
         match self.kind {
+            Kind::Flows => "Z-flow",
             Kind::Workspaces => "Менеджер сессий",
             Kind::WorkspaceName => "Название сессии",
             Kind::Commands => "Команды",

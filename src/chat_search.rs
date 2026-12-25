@@ -17,6 +17,7 @@ pub struct ChatRow {
     pub id: String,
     pub project: PathBuf,
     pub title: String,
+    pub flow: Option<String>,
     pub note: Option<PathBuf>,
     pub hits: usize,
     pub summary: String,
@@ -37,6 +38,7 @@ pub struct Preview {
 #[derive(Default)]
 pub struct State {
     pub all: bool,
+    pub group: Option<(PathBuf, String)>,
     pub focus: Focus,
     pub catalog: Vec<ChatRow>,
     pub rows: Vec<ChatRow>,
@@ -69,6 +71,7 @@ impl State {
             .map(|s| ChatRow {
                 id: s.id.clone(),
                 project: s.project_path.clone(),
+                flow: s.flow.clone(),
                 title: clean(&titles(&s.id), usize::MAX),
                 note: notes.get(&s.id).cloned(),
                 hits: 0,
@@ -77,6 +80,11 @@ impl State {
             .collect()
     }
     pub fn titles(&mut self, query: &str) {
+        if let Some((project, slug)) = &self.group {
+            self.catalog
+                .retain(|r| r.project == *project && r.flow.as_ref() == Some(slug));
+        }
+
         let query = query.trim().to_lowercase();
         self.rows = self
             .catalog
@@ -340,7 +348,12 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     };
     let query_style = theme.focused_title(state.focus == Focus::Query);
     let query = format!(
-        "{}: {}",
+        "{}{}: {}",
+        state
+            .group
+            .as_ref()
+            .map(|(_, slug)| format!("[{slug}] "))
+            .unwrap_or_default(),
         if state.all {
             "Запрос"
         } else {
@@ -409,16 +422,16 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
         vec![Constraint::Min(0), Constraint::Length(2)]
     };
     let rows = state.rows.iter().map(|r| {
-        let project = r
-            .project
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| r.project.display().to_string());
+        let project = crate::ui::project_name(&r.project);
+        let title = r
+            .flow
+            .as_ref()
+            .map_or_else(|| r.title.clone(), |slug| format!("{} · {slug}", r.title));
         let note = if r.note.is_some() { "✎" } else { "—" }.to_owned();
         let cells = if wide {
             vec![
                 clean(&project, 120),
-                r.title.clone(),
+                title,
                 if r.hits == 0 {
                     "—".into()
                 } else {
@@ -428,9 +441,9 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
                 r.summary.clone(),
             ]
         } else if medium {
-            vec![clean(&project, 120), r.title.clone(), note]
+            vec![clean(&project, 120), title, note]
         } else {
-            vec![r.title.clone(), note]
+            vec![title, note]
         };
         Row::new(cells)
     });
@@ -487,8 +500,14 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     }
     frame.render_widget(
         Paragraph::new(format!(
-            "{} чатов · фокус: {} · {}",
+            "{} чатов · {}фокус: {} · {}",
             state.rows.len(),
+            state
+                .rows
+                .get(popup.selected)
+                .and_then(|row| row.flow.as_ref())
+                .map(|slug| format!("{slug} · "))
+                .unwrap_or_default(),
             match state.focus {
                 Focus::Query => "запрос",
                 Focus::Scope => "галка",
@@ -500,7 +519,9 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
         parts[3],
     );
     frame.render_widget(
-        Paragraph::new("Enter диалог · Т/N заметка · Esc назад\nTab фокус · Space галка · ↑/↓ PgUp/PgDn прокрутка"),
+        Paragraph::new(
+            "Enter диалог · Т/N заметка · Esc назад\nTab фокус · Space галка · Alt+Space z-flow",
+        ),
         parts[4],
     );
     HitBoxes {
@@ -514,4 +535,30 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
         preview: preview_area,
         offset: state.table.offset(),
     }
+}
+
+#[test]
+fn flow_group_is_project_local() {
+    let mut state = State {
+        group: Some(("/one".into(), "task".into())),
+        catalog: ["/one", "/two", "/one"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| ChatRow {
+                id: i.to_string(),
+                project: path.into(),
+                title: String::new(),
+                flow: Some("task".into()),
+                note: None,
+                hits: 0,
+                summary: String::new(),
+            })
+            .collect(),
+        ..State::default()
+    };
+    state.titles("");
+    assert_eq!(
+        state.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["0", "2"]
+    );
 }

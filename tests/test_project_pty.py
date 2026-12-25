@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="cct-project-") as directory:
                PATH=f"{root}/bin:/usr/bin", LANG="C.UTF-8", GIT_CONFIG_NOSYSTEM="1")
     config.write_text(json.dumps({"projects":[str(project)]}))
     fake = root/"bin/claude"
-    fake.write_text("#!/bin/sh\necho CHAT_ALIVE\nexec cat\n")
+    fake.write_text("#!/bin/sh\necho CHAT_ALIVE example.txt:2\nexec cat\n")
     fake.chmod(0o755)
     def git(*args):
         subprocess.run(["git", *args], cwd=project, env=env, check=True)
@@ -31,6 +31,17 @@ with tempfile.TemporaryDirectory(prefix="cct-project-") as directory:
             tui.wait(lambda: token in "\n".join(screen(tui)))
         tui.send(b"n\r")
         see("CHAT_ALIVE")
+        init = root/"config/nvim/init.vim"
+        init.parent.mkdir()
+        init.write_text("nnoremap Q IUSER_CONFIG_<Esc>\n")
+        row, line = next((y, line) for y, line in enumerate(screen(tui), 1) if "CHAT_ALIVE" in line)
+        col = line.index("example.txt") + 2
+        tui.send(f"\x1b[<16;{col};{row}M\x1b[<16;{col};{row}m".encode())
+        see("WORKING_LINE")
+        tui.send(b"Q:wq\r")
+        see("CHAT_ALIVE")
+        assert file.read_text() == "WORKING_LINE\n\tUSER_CONFIG_INDENT\n"
+        file.write_text("WORKING_LINE\n\tINDENT\n")
         tui.send("\x1bп".encode())
         see("Files Git Diff Index")
         see("example.txt")
@@ -131,3 +142,78 @@ with tempfile.TemporaryDirectory(prefix="cct-project-") as directory:
         print("PASS: project files, Git status and both diffs, test command, dirty buffer and return")
     finally:
         tui.cleanup()
+
+# Alt+Space B binds a chat without a task; the binding survives a restart until removed.
+with tempfile.TemporaryDirectory(prefix="cct-bind-") as directory:
+    root = Path(directory)
+    project = root / "project"
+    config = root / "config/claude-code-tui/config.json"
+    history = root / "home/.claude/projects/demo"
+    tasks = project / ".docs/tasks"
+    for folder in (history, root/"bin", config.parent, tasks/"orders", tasks/"zc-orders",
+                   tasks/"bad name", root/"outside"):
+        folder.mkdir(parents=True)
+    (tasks/"linked-away").symlink_to(root/"outside", target_is_directory=True)
+    config.write_text(json.dumps({"projects": [str(project)]}))
+    sid = str(uuid.uuid4())
+    (history/(sid+".jsonl")).write_text(json.dumps(dict(type="user", sessionId=sid, cwd=str(project),
+        aiTitle="Loose", message=dict(content="hello"))) + "\n")
+    log = root / "launches"
+    fake = root / "bin/claude"
+    fake.write_text('#!/bin/sh\necho started >> "$LOG"\nexec /bin/cat\n')
+    fake.chmod(0o755)
+    env = dict(HOME=str(root/"home"), XDG_CONFIG_HOME=str(root/"config"), XDG_DATA_HOME=str(root/"data"),
+               PATH=str(root/"bin"), LOG=str(log), CCT_USAGE="0", TERM="xterm-256color")
+
+    def shown(text):
+        return any(text in line for line in screen(tui))
+
+    def bindings():
+        return json.loads(config.read_text()).get("session_flows", {})
+
+    def quit():
+        tui.send(b"\x1bq")
+        tui.finish()
+
+    tui = Tui(env)
+    try:
+        tui.wait(lambda: shown("Loose"))
+        # The project row is selected and no chat is open.
+        tui.send(b"\x1b b")
+        tui.wait(lambda: shown("Выберите чат"))
+        tui.send(b"\x1b[B")
+        tui.send(b"\x1b b")
+        tui.wait(lambda: shown("Привязать чат: Loose") and shown("orders"))
+        assert not shown("linked-away") and not shown("bad name") and not shown("zc-orders")
+        assert not shown("Отвязать")
+        tui.send(b"\r")
+        tui.wait(lambda: shown("Чат привязан к orders") and shown("▾ [1] orders"))
+        assert bindings() == {sid: "orders"}
+        quit()
+    finally:
+        tui.cleanup()
+
+    tui = Tui(env)
+    try:
+        tui.wait(lambda: shown("▾ [1] orders") and shown("Loose"))
+        tui.send(b"\x1b[B")
+        tui.send(b"\x1b[B")
+        tui.send(b"\x1b b")
+        tui.wait(lambda: shown("Отвязать"))
+        tui.send(b"\x1b[B")
+        tui.send(b"\r")
+        tui.wait(lambda: shown("Привязка снята") and not shown("▾ [1] orders"))
+        assert shown("Loose") and bindings() == {}
+        quit()
+    finally:
+        tui.cleanup()
+
+    tui = Tui(env)
+    try:
+        tui.wait(lambda: shown("Loose"))
+        assert not shown("[1] orders")
+        quit()
+    finally:
+        tui.cleanup()
+    assert not log.exists()
+    print("PASS: a chat is bound to a task by hand, keeps it over a restart and is unbound")

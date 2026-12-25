@@ -30,7 +30,7 @@ impl Status {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Default, Debug, Deserialize, Serialize)]
 pub struct HookEvent {
     pub session_id: String,
     pub hook_event_name: String,
@@ -48,16 +48,153 @@ pub struct HookEvent {
     usage: Usage,
 }
 
-#[derive(Default, Debug, Deserialize, Serialize)]
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
 pub struct Usage {
     pub percentages: [Option<u8>; 3],
     pub model: Option<String>,
     pub effort: Option<String>,
     pub resets: [Option<String>; 2],
+    #[serde(default)]
+    pub resets_at: [Option<u64>; 2],
+}
+
+// Window lengths, used to expire a value the CLI reported without a reset time.
+const WINDOW_SECONDS: [u64; 2] = [5 * 3600, 7 * 86400];
+
+/// Account-wide usage of one agent; index 0 is the 5 hour window, 1 the 7 day one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct AgentLimits {
+    used: [Option<u8>; 2],
+    resets_at: [Option<u64>; 2],
+    // When the CLI reported the value.
+    seen: [u64; 2],
+}
+impl AgentLimits {
+    pub fn from_usage(usage: &Usage, seen: u64) -> Self {
+        Self {
+            used: [usage.percentages[1], usage.percentages[2]],
+            resets_at: usage.resets_at,
+            seen: [seen; 2],
+        }
+        .normalized()
+    }
+    // Equal windows must compare equal, or merging would depend on the order.
+    fn normalized(mut self) -> Self {
+        for index in 0..2 {
+            self.used[index] = self.used[index].map(|used| used.min(100));
+            if self.used[index].is_none() {
+                self.resets_at[index] = None;
+                self.seen[index] = 0;
+            }
+        }
+        self
+    }
+    // Ordered by: alive, has a reset time, newer report, later reset, larger usage.
+    // The newer report wins over the larger one: the account or plan may have changed.
+    fn rank(&self, index: usize, now: u64) -> Option<(bool, bool, u64, u64, u8)> {
+        let used = self.used[index]?;
+        let reset = self.resets_at[index];
+        let alive = match reset {
+            Some(reset) => now < reset,
+            None => now < self.seen[index].saturating_add(WINDOW_SECONDS[index]),
+        };
+        Some((
+            alive,
+            reset.is_some(),
+            self.seen[index],
+            reset.unwrap_or(0),
+            used,
+        ))
+    }
+    pub fn effective(&self, now: u64) -> [Option<u8>; 2] {
+        [0, 1].map(|index| {
+            self.rank(index, now)
+                .filter(|rank| rank.0)
+                .map(|rank| rank.4)
+        })
+    }
+    pub fn reset(&self, index: usize) -> Option<u64> {
+        self.resets_at[index]
+    }
+    pub fn merge(&mut self, other: &Self, now: u64) {
+        for index in 0..2 {
+            if other.rank(index, now) > self.rank(index, now) {
+                self.used[index] = other.used[index];
+                self.resets_at[index] = other.resets_at[index];
+                self.seen[index] = other.seen[index];
+            }
+        }
+    }
+    // A repeated report only moves the observation time; do not rewrite the file for it.
+    fn differs(&self, other: &Self) -> bool {
+        self.used != other.used
+            || self.resets_at != other.resets_at
+            || (0..2).any(|index| self.seen[index].abs_diff(other.seen[index]) >= 60)
+    }
+}
+
+fn read_limits(path: &std::path::Path) -> AgentLimits {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<AgentLimits>(&bytes).ok())
+        .map(AgentLimits::normalized)
+        .unwrap_or_default()
+}
+
+#[derive(Default)]
+pub struct LimitStore {
+    path: Option<PathBuf>,
+    current: AgentLimits,
+    // Last report of each chat. An idle chat repeats old values, and that is not news.
+    reported: HashMap<String, AgentLimits>,
+}
+impl LimitStore {
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let current = path.as_deref().map(read_limits).unwrap_or_default();
+        Self {
+            path,
+            current,
+            reported: HashMap::new(),
+        }
+    }
+    // Another TUI may have written newer values.
+    pub fn refresh(&mut self, now: u64) {
+        if let Some(path) = &self.path {
+            self.current.merge(&read_limits(path), now);
+        }
+    }
+    pub fn observe(&mut self, chat: &str, usage: &Usage, now: u64) {
+        let report = AgentLimits::from_usage(usage, now);
+        let previous = self.reported.insert(chat.to_owned(), report.clone());
+        if previous.is_some_and(|p| p.used == report.used && p.resets_at == report.resets_at) {
+            return;
+        }
+        let mut next = self.current.clone();
+        next.merge(&report, now);
+        if !next.differs(&self.current) {
+            return;
+        }
+        if let Some(path) = &self.path {
+            // Another TUI shares the file, so merge with it before replacing it.
+            next.merge(&read_limits(path), now);
+            if let Ok(bytes) = serde_json::to_vec(&next) {
+                let _ = crate::config::write_private(path, &bytes);
+            }
+        }
+        self.current = next;
+    }
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 #[derive(Default)]
 struct Monitor {
+    codex_event: Option<(&'static str, u64)>,
     started: Option<Instant>,
     elapsed: Option<Duration>,
     agents: std::collections::BTreeMap<String, (String, Instant)>,
@@ -70,8 +207,69 @@ pub struct Activity {
     pub unread: HashSet<String>,
     monitors: HashMap<String, Monitor>,
     prompts: HashMap<String, String>,
+    claude_limits: LimitStore,
+    codex_limits: AgentLimits,
 }
 impl Activity {
+    pub fn load_limits(&mut self, path: Option<PathBuf>) {
+        self.claude_limits = LimitStore::load(path);
+    }
+    // Limits belong to the account, so a report counts even after its chat has closed.
+    pub fn observe_limits(&mut self, event: &HookEvent) {
+        if event.hook_event_name == "Usage" {
+            self.claude_limits
+                .observe(&event.session_id, &event.usage, unix_now());
+        }
+    }
+    pub fn refresh_limits(&mut self) {
+        self.claude_limits.refresh(unix_now());
+    }
+    pub fn set_codex_limits(&mut self, limits: AgentLimits) {
+        self.codex_limits = limits;
+    }
+    pub fn limits(&self, codex: bool) -> &AgentLimits {
+        if codex {
+            &self.codex_limits
+        } else {
+            &self.claude_limits.current
+        }
+    }
+    pub fn codex_update(
+        &mut self,
+        id: &str,
+        snap: &crate::codex::Snapshot,
+        fresh: bool,
+    ) -> Option<HookEvent> {
+        let monitor = self.monitors.entry(id.to_owned()).or_default();
+        if crate::config::usage_enabled() {
+            monitor.usage = snap.usage.clone();
+        }
+        monitor
+            .agents
+            .retain(|key, _| snap.agents.contains_key(key));
+        for (key, name) in &snap.agents {
+            monitor
+                .agents
+                .entry(key.clone())
+                .or_insert_with(|| (name.clone(), Instant::now()));
+        }
+        let event = snap.event?;
+        let previous = monitor.codex_event.replace(event);
+        if previous == Some(event) {
+            return None;
+        }
+        let update = HookEvent {
+            session_id: id.into(),
+            hook_event_name: event.0.into(),
+            ..Default::default()
+        };
+        if previous.is_none() && !fresh {
+            self.apply(update, true);
+            None
+        } else {
+            Some(update)
+        }
+    }
     pub fn usage(&self, id: &str) -> Option<&Usage> {
         self.monitors.get(id).map(|m| &m.usage)
     }
@@ -92,7 +290,10 @@ impl Activity {
         if let Some(time) = m.started.map(|t| t.elapsed()).or(m.elapsed) {
             parts.push(format!("{}с", time.as_secs()));
         }
-        for (label, value) in ["контекст", "5ч", "7д"].iter().zip(m.usage.percentages) {
+        let [five_hours, week] =
+            AgentLimits::from_usage(&m.usage, unix_now()).effective(unix_now());
+        let percentages = [m.usage.percentages[0], five_hours, week];
+        for (label, value) in ["контекст", "5ч", "7д"].iter().zip(percentages) {
             if let Some(percent) = value {
                 parts.push(format!("{label} {percent}%"));
             }
@@ -247,7 +448,7 @@ impl EventBridge {
             hooks.insert(event.into(), serde_json::json!([{"matcher":"*", "hooks":[{"type":"command", "command":command, "timeout":2}]}]));
         }
         let mut settings = serde_json::json!({"hooks": hooks});
-        if std::env::var("CCT_USAGE").as_deref() == Ok("1") {
+        if crate::config::usage_enabled() {
             let status = format!(
                 "{} --tui-usage {}",
                 quote(&executable.to_string_lossy()),
@@ -285,7 +486,7 @@ impl Drop for EventBridge {
 }
 
 // This hook is observational: no stdout/permission decisions and always exits successfully.
-fn local_reset(seconds: u64) -> Option<String> {
+pub fn local_reset(seconds: u64) -> Option<String> {
     let timestamp = libc::time_t::try_from(seconds).ok()?;
     if timestamp <= 0 {
         return None;
@@ -331,8 +532,8 @@ pub fn emit_hook(path: &std::path::Path, usage: bool) {
         value
             .pointer(path)?
             .as_f64()
-            .filter(|n| (0.0..=100.0).contains(n))
-            .map(|n| n.round() as u8)
+            .filter(|n| *n >= 0.0)
+            .map(|n| n.min(100.0).round() as u8)
     };
     let mut event = HookEvent {
         session_id: field("session_id"),
@@ -353,11 +554,12 @@ pub fn emit_hook(path: &std::path::Path, usage: bool) {
         };
         event.usage.model = label("/model/display_name").or_else(|| label("/model/id"));
         event.usage.effort = label("/effort/level");
-        event.usage.resets = ["five_hour", "seven_day"].map(|window| {
-            value["rate_limits"][window]["resets_at"]
-                .as_u64()
-                .and_then(local_reset)
-        });
+        event.usage.resets_at = ["five_hour", "seven_day"]
+            .map(|window| value["rate_limits"][window]["resets_at"].as_u64());
+        event.usage.resets = event
+            .usage
+            .resets_at
+            .map(|seconds| seconds.and_then(local_reset));
         event.usage.percentages = [
             percent("/context_window/used_percentage"),
             percent("/rate_limits/five_hour/used_percentage"),
@@ -504,5 +706,170 @@ mod tests {
         let path = bridge.directory.clone();
         drop(bridge);
         assert!(!path.exists());
+    }
+
+    fn window(index: usize, used: u8, resets_at: Option<u64>, seen: u64) -> AgentLimits {
+        let mut usage = Usage::default();
+        usage.percentages[index + 1] = Some(used);
+        usage.resets_at[index] = resets_at;
+        AgentLimits::from_usage(&usage, seen)
+    }
+    fn merged(left: &AgentLimits, right: &AgentLimits, now: u64) -> AgentLimits {
+        let mut result = left.clone();
+        result.merge(right, now);
+        let mut reverse = right.clone();
+        reverse.merge(left, now);
+        assert_eq!(result, reverse);
+        let mut again = result.clone();
+        again.merge(left, now);
+        again.merge(right, now);
+        assert_eq!(result, again);
+        result
+    }
+    fn limits_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn limits_effective_expires_at_reset_and_ttl() {
+        let now = 1_000_000;
+        for index in 0..2 {
+            for (reset, alive) in [(now + 1, true), (now, false), (now - 1, false)] {
+                let limits = window(index, 40, Some(reset), 0);
+                assert_eq!(limits.effective(now)[index], alive.then_some(40));
+            }
+            let ttl = [5 * 3600, 7 * 86400][index];
+            for (age, alive) in [(ttl - 1, true), (ttl, false), (ttl + 1, false)] {
+                let limits = window(index, 40, None, now - age);
+                assert_eq!(limits.effective(now)[index], alive.then_some(40));
+            }
+        }
+    }
+
+    #[test]
+    fn limits_merge_prefers_later_reset_then_percent() {
+        let now = 50;
+        let later = merged(
+            &window(0, 80, Some(100), 0),
+            &window(0, 10, Some(200), 0),
+            now,
+        );
+        assert_eq!(later.effective(now), [Some(10), None]);
+        let larger = merged(
+            &window(0, 40, Some(100), 0),
+            &window(0, 70, Some(100), 0),
+            now,
+        );
+        assert_eq!(larger.effective(now), [Some(70), None]);
+        assert_eq!(window(0, 130, Some(100), 0).effective(now)[0], Some(100));
+        let mixed = merged(
+            &merged(
+                &window(0, 80, Some(200), 0),
+                &window(1, 5, Some(100), 0),
+                now,
+            ),
+            &merged(
+                &window(0, 90, Some(100), 0),
+                &window(1, 6, Some(900), 0),
+                now,
+            ),
+            now,
+        );
+        assert_eq!(mixed.effective(now), [Some(80), Some(6)]);
+        let timed = merged(&window(0, 20, Some(100), 0), &window(0, 90, None, now), now);
+        assert_eq!(timed.effective(now)[0], Some(20));
+        let observed = merged(&window(0, 90, None, 10), &window(0, 20, None, 40), now);
+        assert_eq!(observed.effective(now)[0], Some(20));
+        let living = merged(&window(0, 90, Some(40), 0), &window(0, 20, None, now), now);
+        assert_eq!(living.effective(now)[0], Some(20));
+    }
+
+    #[test]
+    fn limits_file_is_private_and_ignores_garbage() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = limits_dir();
+        let path = dir.join("limits.json");
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let mut usage = Usage {
+            percentages: [None, Some(11), Some(22)],
+            resets_at: [Some(200), Some(900)],
+            ..Default::default()
+        };
+        let mut store = LimitStore::load(Some(path.clone()));
+        store.observe("a", &usage, 50);
+        assert_eq!(LimitStore::load(Some(path.clone())).current, store.current);
+        assert_eq!(store.current.effective(50), [Some(11), Some(22)]);
+        assert_eq!(mode(), 0o600);
+        std::fs::write(&path, "{broken").unwrap();
+        assert_eq!(
+            LimitStore::load(Some(path.clone())).current,
+            AgentLimits::default()
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        usage.percentages[1] = Some(12);
+        store.observe("a", &usage, 50);
+        assert_eq!(LimitStore::load(Some(path.clone())).current, store.current);
+        assert_eq!(mode(), 0o600);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn limits_store_merges_with_other_process() {
+        let dir = limits_dir();
+        let path = dir.join("limits.json");
+        let mut first = LimitStore::load(Some(path.clone()));
+        let mut second = LimitStore::load(Some(path.clone()));
+        let mut usage = Usage::default();
+        usage.percentages[1] = Some(10);
+        usage.resets_at[0] = Some(200);
+        first.observe("a", &usage, 50);
+        usage.percentages = [None, Some(80), Some(30)];
+        usage.resets_at = [Some(100), Some(900)];
+        second.observe("b", &usage, 50);
+        let stored = LimitStore::load(Some(path)).current;
+        assert_eq!(stored.effective(50), [Some(10), Some(30)]);
+        assert_eq!(stored.reset(0), Some(200));
+        assert_ne!(first.current, stored);
+        first.refresh(50);
+        assert_eq!(first.current, stored);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn newer_report_replaces_other_account_but_idle_repeat_does_not() {
+        let mut store = LimitStore::default();
+        let report = |used, reset| Usage {
+            percentages: [None, None, Some(used)],
+            resets_at: [None, Some(reset)],
+            ..Default::default()
+        };
+        store.observe("old", &report(100, 900), 50);
+        store.observe("new", &report(10, 300), 60);
+        assert_eq!(store.current.effective(60), [None, Some(10)]);
+        store.observe("old", &report(100, 900), 70);
+        assert_eq!(store.current.effective(70), [None, Some(10)]);
+        store.observe("old", &report(12, 300), 80);
+        assert_eq!(store.current.effective(80), [None, Some(12)]);
+    }
+
+    #[test]
+    fn chat_metrics_hide_a_window_after_its_reset() {
+        let mut activity = Activity::default();
+        activity.apply(
+            HookEvent {
+                session_id: "chat".into(),
+                hook_event_name: "Usage".into(),
+                usage: Usage {
+                    percentages: [Some(1), Some(98), Some(33)],
+                    resets_at: [Some(1), Some(unix_now() + 600)],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(activity.metrics("chat"), "контекст 1% · 7д 33%");
     }
 }

@@ -47,9 +47,11 @@ while True:
     if b'\\x03' in data: break
 ''')
     fake.chmod(0o755)
-    env=dict(os.environ, CCT_USAGE="1", TZ="MSK-3", HOME=str(root/'home'), XDG_CONFIG_HOME=str(root/'config'),
+    (config.parent/"usage-enabled").touch()
+    env=dict(os.environ, TZ="MSK-3", HOME=str(root/'home'), XDG_CONFIG_HOME=str(root/'config'),
              TERM='xterm-256color', PATH=str(root/'bin'), LAUNCHES=str(launches))
     env.pop("NO_COLOR", None)
+    env.pop("CCT_USAGE", None)
     tui=Tui(env)
     try:
         tui.send(b'n\r')
@@ -57,15 +59,18 @@ while True:
         first=records(launches)[0]['id']
         def visible():
             return ''.join(screen(tui))
-        tui.wait(lambda: 'контекст 43% · 5ч 0% · агенты: 1 · review' in visible())
-        assert '7д' not in visible()
-        assert 'Лимиты' in screen(tui)[0][:42] and 'Проекты' in screen(tui)[7][:42]
+        # A reported 105% is capped rather than dropped.
+        tui.wait(lambda: 'контекст 43% · 5ч 0% · 7д 100% · агенты: 1 · review' in visible())
+        assert 'Лимиты' in screen(tui)[0][:42] and 'Проекты' in screen(tui)[9][:42]
         assert 'Модель    Test Sonnet' in screen(tui)[1][:42]
         assert 'Глубина   high' in screen(tui)[2][:42]
         assert '43%' in screen(tui)[3][:42] and 'сброс' not in screen(tui)[3][:48]
         assert 'сброс 01.01 03:00' in screen(tui)[4][:48]
         assert 'сброс 08.01 00:00' in screen(tui)[5][:48]
         assert "▆"*10 in screen(tui)[3][:42] and "▆"*10 in screen(tui)[4][:42]
+        assert '100%' in screen(tui)[5][:42]
+        assert 'Codex 5ч' in screen(tui)[6][:42] and '—' in screen(tui)[6][:42]
+        assert 'Codex 7д' in screen(tui)[7][:42] and '—' in screen(tui)[7][:42]
         cursor_start = len(tui.data)
         tui.send("\x1bн".encode())
         tui.wait(lambda: b"\x1b]12;#D97757\x1b\\" in tui.data[cursor_start:])
@@ -76,10 +81,10 @@ while True:
         tui.wait(lambda: b"\x1b]112\x1b\\" in tui.data[cursor_start:])
         tui.wait(lambda: 'Акцент: палитра терминала' in visible())
         assert not json.loads(config.read_text())['orange_accent']
-        assert "5 часов" in screen(tui)[4][:42] and "7 дней" in screen(tui)[5][:42]
+        assert "Claude 5ч" in screen(tui)[4][:42] and "Claude 7д" in screen(tui)[5][:42]
         tui.send('\x1bш'.encode())
         tui.wait(lambda: 'Лимиты' in visible() and 'Агенты · 1' in visible())
-        assert 'Контекст' in visible() and '43%' in visible() and '5 часов' in visible()
+        assert 'Контекст' in visible() and '43%' in visible() and 'Claude 5ч' in visible()
         assert json.loads(config.read_text())['layout']['monitor_visible']
         tui.wait(lambda: 'FPS' in visible() and 'CPU' in visible() and 'RAM' in visible())
         tui.send(b'\x1bd')
@@ -164,11 +169,11 @@ while True:
         tui.send(b'n\r')
         tui.wait(lambda: len(records(launches))==count+1)
         fresh=records(launches)[-1]['id']
-        tui.wait(lambda: 'Новый чат' in screen(tui)[9][:48])
+        tui.wait(lambda: 'Новый чат' in screen(tui)[11][:48])
         assert json.loads(config.read_text())['session_projects'][fresh]==str(root/'project')
         tui.send(b'z')
         tui.wait(lambda: labels(tui,'TITLE_ONLY_NEW')==(True,True,True))
-        assert 'TITLE_ONLY_NEW' in screen(tui)[9][:48]
+        assert 'TITLE_ONLY_NEW' in screen(tui)[11][:48]
         path=root/'home/.claude/projects/test'/f'{fresh}.jsonl'
         assert all('cwd' not in json.loads(line) for line in path.read_text().splitlines())
         tui.send(b'\x1bx')
@@ -177,10 +182,98 @@ while True:
     finally: tui.cleanup()
     tui=Tui(env)
     try:
-        tui.wait(lambda: 'TITLE_ONLY_NEW' in screen(tui)[9][:48])
+        tui.wait(lambda: 'TITLE_ONLY_NEW' in screen(tui)[11][:48])
         assert str(root/'project') in json.loads(config.read_text())['session_projects'].values()
         tui.send(b'\x1b[B\r')
         tui.wait(lambda: labels(tui,'TITLE_ONLY_NEW')==(True,True,True))
         tui.send(b'\x1bq'); tui.finish()
         print('PASS: fresh chat sorted within project, title-only native rename in all panels, saved directory mapping, close/restart/resume')
+    finally: tui.cleanup()
+
+# Limits of both agents are shown without an open chat, persist and expire.
+with tempfile.TemporaryDirectory(prefix='claude-limits-') as directory:
+    root=Path(directory)
+    for folder in ['home','config','bin','project']: (root/folder).mkdir()
+    launches=root/'launches'
+    settings_dir=root/'config/claude-code-tui'
+    settings_dir.mkdir()
+    (settings_dir/'config.json').write_text(json.dumps({'projects':[str(root/'project')]}))
+    (settings_dir/'usage-enabled').touch()
+    stored=settings_dir/'limits.json'
+    fake=root/'bin/claude'
+    fake.write_text('''#!/usr/bin/python3
+import json, os, sys, tty, subprocess, shlex
+tty.setraw(0)
+id=next(a.split('=',1)[1] for a in sys.argv if a.startswith(('--session-id=','--resume=')))
+settings=json.loads(sys.argv[sys.argv.index('--settings')+1])
+report=dict(session_id=id,rate_limits=json.loads(os.environ['LIMITS']))
+subprocess.run(shlex.split(settings['statusLine']['command']),input=json.dumps(report).encode(),check=True)
+with open(os.environ['LAUNCHES'],'a') as f: f.write(json.dumps({'id':id,'pid':os.getpid()})+'\\n')
+while True:
+    data=os.read(0,4096)
+    if not data or b'\\x03' in data: break
+''')
+    fake.chmod(0o755)
+    later=int(time.time())+86400
+    reported={'five_hour':{'used_percentage':11,'resets_at':later},'seven_day':{'used_percentage':22,'resets_at':later}}
+    env=dict(os.environ, HOME=str(root/'home'), XDG_CONFIG_HOME=str(root/'config'), TERM='xterm-256color',
+             PATH=str(root/'bin'), LAUNCHES=str(launches), LIMITS=json.dumps(reported))
+    env.pop("NO_COLOR", None)
+    env.pop("CCT_USAGE", None)
+
+    def row(tui, label):
+        return next((line[:48] for line in screen(tui)[:9] if label in line[:48]), '')
+
+    def shows(tui, *values):
+        labels=('Claude 5ч','Claude 7д','Codex 5ч','Codex 7д')
+        return all(value in row(tui,label) for label,value in zip(labels,values))
+
+    tui=Tui(env)
+    try:
+        tui.wait(lambda: shows(tui,'—','—','—','—'))
+        assert 'Лимиты · нет данных CLI' in screen(tui)[0][:48]
+        tui.send(b'n\r')
+        tui.wait(lambda: shows(tui,'11%','22%','—','—'))
+        tui.send(b'\x1bx')
+        tui.wait(lambda: 'Чат закрыт' in ''.join(screen(tui)))
+        assert shows(tui,'11%','22%','—','—')
+        tui.send(b'\x1bq'); tui.finish()
+    finally: tui.cleanup()
+    assert stored.stat().st_mode & 0o777 == 0o600
+
+    rollout_id=str(uuid.uuid4())
+    rollout=root/'home/.codex/sessions/2026/12/24'/f'rollout-date-{rollout_id}.jsonl'
+    rollout.parent.mkdir(parents=True)
+    rows=[{'type':'session_meta','payload':{'id':rollout_id,'cwd':str(root/'project'),'source':'cli'}},
+          {'type':'event_msg','payload':{'type':'token_count','rate_limits':{
+              'primary':{'used_percent':33,'window_minutes':300,'resets_at':later},
+              'secondary':{'used_percent':44,'window_minutes':10080,'resets_at':later}}}}]
+    rollout.write_text(''.join(json.dumps(item)+'\n' for item in rows))
+    tui=Tui(env)
+    try:
+        tui.wait(lambda: shows(tui,'11%','22%','33%','44%'))
+        # A short left area keeps one line per agent.
+        fcntl.ioctl(tui.fd, termios.TIOCSWINSZ, struct.pack('HHHH',22,150,0,0))
+        tui.wait(lambda: 'Claude    5ч 11% · 7д 22%' in row(tui,'Claude')
+                 and 'Codex     5ч 33% · 7д 44%' in row(tui,'Codex'))
+        tui.send(b'\x1bq'); tui.finish()
+    finally: tui.cleanup()
+
+    stored.write_text(json.dumps({'used':[11,22],'resets_at':[1,1]}))
+    tui=Tui(env)
+    try:
+        tui.wait(lambda: shows(tui,'—','—','33%','44%'))
+        tui.send(b'\x1bq'); tui.finish()
+    finally: tui.cleanup()
+
+    soon=int(time.time())+5
+    stored.write_text(json.dumps({'used':[11,22],'resets_at':[soon,soon]}))
+    tui=Tui(env)
+    try:
+        tui.wait(lambda: shows(tui,'11%','22%','33%','44%'))
+        # No input and no CLI events: the dash has to appear by itself.
+        tui.wait(lambda: shows(tui,'—','—','33%','44%'))
+        assert len(records(launches))==1
+        tui.send(b'\x1bq'); tui.finish()
+        print('PASS: limits of both agents without an open chat, restart, reset expiry, short panel')
     finally: tui.cleanup()

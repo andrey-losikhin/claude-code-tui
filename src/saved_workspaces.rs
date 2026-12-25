@@ -31,6 +31,8 @@ pub struct Snapshot {
     pub maximized: bool,
     pub focus: FocusPanel,
     pub model: Option<String>,
+    #[serde(default)]
+    pub codex_model: Option<String>,
 }
 impl Snapshot {
     fn capture(name: String, app: &App, processes: &PtyManager, notes: &NotesManager) -> Self {
@@ -57,6 +59,17 @@ impl Snapshot {
             maximized: app.maximized,
             focus: app.focused_panel,
             model: app.workspace_model(),
+            codex_model: app.codex_model().map(str::to_owned),
+        }
+    }
+    pub fn bind_codex(&mut self, old: &str, new: &str) {
+        for chat in &mut self.chats {
+            if chat.id == old {
+                chat.id = new.into();
+            }
+        }
+        if self.active_chat.as_deref() == Some(old) {
+            self.active_chat = Some(new.into());
         }
     }
     fn validate(&self) -> Result<(), String> {
@@ -65,7 +78,14 @@ impl Snapshot {
         }
         let mut ids = HashSet::new();
         for chat in &self.chats {
-            if uuid::Uuid::parse_str(&chat.id).is_err()
+            if (uuid::Uuid::parse_str(&chat.id).is_err()
+                && crate::codex::native(&chat.id).is_none()
+                && !(chat.transcript.is_none()
+                    && chat
+                        .id
+                        .strip_prefix("pending-")
+                        .and_then(crate::codex::native)
+                        .is_some()))
                 || !ids.insert(&chat.id)
                 || !chat.project.is_absolute()
             {
@@ -462,8 +482,16 @@ impl Manager {
                         Some(&chat.id),
                         chat.title.clone(),
                         &chat.project,
-                        resume.then_some(chat.id.as_str()),
-                        snapshot.model.as_deref(),
+                        if resume {
+                            crate::pty::Launch::Resume(&chat.id)
+                        } else {
+                            crate::pty::Launch::New
+                        },
+                        if crate::codex::is_codex(&chat.id) {
+                            snapshot.codex_model.as_deref()
+                        } else {
+                            snapshot.model.as_deref()
+                        },
                         chat_area,
                     ) {
                         Ok(_) => {
@@ -530,6 +558,7 @@ mod tests {
             maximized: false,
             focus: FocusPanel::Projects,
             model: None,
+            codex_model: None,
         };
         snapshot.validate().unwrap();
         let restored: Snapshot =
@@ -539,4 +568,32 @@ mod tests {
         snapshot.visible_notes.push("../../bad".into());
         assert!(snapshot.validate().is_err());
     }
+}
+
+#[test]
+fn pending_chat_becomes_resumable() {
+    let old = format!("pending-codex-{}", uuid::Uuid::new_v4());
+    let new = format!("codex-{}", uuid::Uuid::new_v4());
+    let mut snapshot = Snapshot {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: "demo".into(),
+        chats: vec![Chat {
+            id: old.clone(),
+            project: "/tmp".into(),
+            title: "test".into(),
+            transcript: None,
+        }],
+        active_chat: Some(old.clone()),
+        visible_notes: vec![],
+        layout: LayoutConfig::default(),
+        maximized: false,
+        focus: FocusPanel::Projects,
+        model: None,
+        codex_model: None,
+    };
+    snapshot.validate().unwrap();
+    snapshot.bind_codex(&old, &new);
+    snapshot.validate().unwrap();
+    assert_eq!(snapshot.active_chat.as_ref(), Some(&new));
+    assert_eq!(snapshot.chats[0].id, new);
 }

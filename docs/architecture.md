@@ -36,7 +36,7 @@ flowchart LR
 | `main.rs` | Events, global shortcuts, focus, clipboard, temporary snapshots |
 | `app.rs` | Project rows, selected IDs, local overrides, live-state reconciliation |
 | `pty.rs` | Child processes, vt100 screens, resizing, input encoding and selection |
-| `sessions.rs` | History scan, latest customTitle/aiTitle, size/mtime cache |
+| `sessions.rs` | History scan, latest customTitle/aiTitle, task stages, incremental log cache |
 | `new_chat.rs` | Modal project selection and directory browsing |
 | `notes.rs` | Markdown files, migration and per-session editor visibility |
 | `config.rs` | XDG JSON configuration and replacement writes |
@@ -137,3 +137,13 @@ Project editors use a separate PTY manager keyed by chat ID. Hiding clears
 the active editor without killing jobs. Exit revisits hidden editors before
 note confirmation. Alt+W creates a persistent worktree in a worker. Only the
 waiting picker can consume its result and start a new CLI.
+
+## Codex
+
+Codex runs in its own PTY. The history scanner reads local rollout JSONL and namespaces thread UUIDs with codex-. Pending threads bind through open file descriptors under /proc. Resume passes only the native UUID. Claude hook settings and model arguments stay with Claude. Messages and subagent activity are read from both dedicated events and item_completed records (Codex 0.177+). A flow name comes from the command, then from an existing `.docs/tasks` folder named by its first word, then from unambiguous state writes. A manual binding from `session_flows` in the config overrides all of these.
+
+## Limits and incremental reads
+
+Claude limits arrive through the statusLine hook and are merged into `limits.json` per window: the later reset wins, then the higher percentage. Codex limits are recomputed from the scanned rollouts.
+
+The history cache keeps the parser state after the last complete line of each log. When a log grows, only the new bytes are read. A truncated or replaced file, a changed tail, project hint or binding causes a full read. An unfinished last line is parsed on a copy of the state.

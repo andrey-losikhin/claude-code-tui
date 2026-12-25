@@ -93,6 +93,9 @@ pub fn sources(
     sources
 }
 fn searchable(value: &serde_json::Value) -> Option<String> {
+    if value["type"] == "event_msg" {
+        return crate::codex::message(value);
+    }
     if !matches!(value["type"].as_str(), Some("user" | "assistant"))
         || value["isSidechain"].as_bool() == Some(true)
     {

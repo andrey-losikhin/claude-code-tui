@@ -34,7 +34,7 @@ title = 'Alpha' if not items else 'Beta'
 with log.open('a') as file: file.write(json.dumps({'id':id,'title':title,'pid':os.getpid()})+'\n')
 history = pathlib.Path(os.environ['HOME'])/'.claude/projects/synthetic'
 history.mkdir(parents=True,exist_ok=True)
-(history/(id+'.jsonl')).write_text(json.dumps({'sessionId':id,'cwd':os.getcwd(),'aiTitle':title})+'\n'+json.dumps({'type':'assistant','message':{'content':[{'type':'text','text':'Unique workspace needle\nSecond response line'},{'type':'tool_use','input':{'secret':'DO NOT INDEX TOOL'}}]}})+'\n')
+(history/(id+'.jsonl')).write_text(json.dumps({'sessionId':id,'cwd':os.getcwd(),'aiTitle':title})+'\n'+json.dumps({'type':'user','message':{'content':'/z-flow task-'+title}})+'\n'+json.dumps({'type':'assistant','message':{'content':[{'type':'text','text':'Unique workspace needle\nSecond response line'},{'type':'tool_use','input':{'secret':'DO NOT INDEX TOOL'}}]}})+'\n')
 print('\x1b[2J\x1b[HCHAT FRAGMENT',flush=True)
 marker = pathlib.Path(os.environ['TRIGGERS'])/(id+'.stop')
 while True:
@@ -60,7 +60,7 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
     notifier.write_text('#!/usr/bin/python3\nimport os, pathlib, sys\npathlib.Path(os.environ["NOTIFICATIONS"]).write_text("|".join(sys.argv[1:]))\n')
     notifier.chmod(0o755)
     clipboard = root/'bin/wl-copy'
-    clipboard.write_text('#!/usr/bin/python3\nimport sys\nsys.stdin.buffer.read()\n')
+    clipboard.write_text('#!/usr/bin/python3\nimport sys, pathlib\npathlib.Path(__file__).with_name("copied").write_bytes(sys.stdin.buffer.read())\n')
     clipboard.chmod(0o755)
     env = dict(os.environ, CCT_USAGE="0", HOME=str(root/'home'), XDG_CONFIG_HOME=str(root/'config'),
                XDG_DATA_HOME=str(root/'data'), PATH=str(root/'bin'), TERM='xterm-256color',
@@ -104,6 +104,18 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
         assert str(root/'project') in json.loads(config.read_text())['collapsed_projects']
         # Chat search defaults to titles; opt-in body hits open the chat, not an editor.
         tui.send('\x1bа'.encode())
+        tui.send(b'\x1b ')
+        tui.wait(lambda: any('F / А' in line for line in screen(tui)))
+        tui.send(b'\x1b[200~Beta\x1b[201~')
+        tui.wait(lambda: any('1 чатов' in line for line in screen(tui)))
+        tui.wait(lambda: any('task-Beta' in line for line in screen(tui)))
+        tui.send(b'\x1b f')
+        tui.wait(lambda: any('[task-Beta]' in line for line in screen(tui)) and any('1 чатов' in line for line in screen(tui)))
+        tui.send('\x1b с'.encode())
+        copied = root/'bin/copied'
+        tui.wait(lambda: copied.exists() and copied.read_text() == '/z-flow task-Beta')
+        tui.send(b'\x1b f')
+        tui.wait(lambda: any('2 чатов' in line for line in screen(tui)))
         tui.send(b'Unique')
         tui.wait(lambda: any('0 чатов' in line for line in screen(tui)))
         tui.send(b'\t ')

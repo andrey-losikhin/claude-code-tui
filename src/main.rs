@@ -1,8 +1,11 @@
 mod app;
+mod chat_panel;
 mod chat_search;
+mod codex;
 mod commands;
 mod config;
 mod events;
+mod flow;
 mod new_chat;
 mod notes;
 mod project;
@@ -38,7 +41,7 @@ fn main() -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
     let mut terminal_guard = TerminalRestoreGuard {
         enhanced: false,
-        orange_cursor: false,
+        cursor_color: None,
     };
     if crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false) {
         crossterm::execute!(
@@ -71,6 +74,8 @@ fn main() -> io::Result<()> {
     let mut tools = pty::PtyManager::default();
     let mut output_snapshot: Option<OutputSnapshot> = None;
     let mut chat_selection_enabled = true;
+    let mut file_click = false;
+    let mut copy_buttons = Vec::new();
     let mut last_cursor_style = None;
 
     let search_worker = search::SearchWorker::new();
@@ -82,6 +87,9 @@ fn main() -> io::Result<()> {
     let notifier = events::Notifier::new();
     let mut last_history_refresh = Instant::now();
     let mut mouse_layout = ui::MouseLayout::default();
+    let mut leader = false;
+    let mut menu_key = None;
+    let mut chat_panel: Option<chat_panel::Panel> = None;
     let mut redraw = true;
     let mut key_pending = false;
     let mut last_draw = Instant::now();
@@ -102,7 +110,10 @@ fn main() -> io::Result<()> {
     });
     let mut inputs = None;
     let mut perf = project::Performance::default();
+    let mut codex_events = Vec::new();
     while !app.should_quit {
+        redraw |= processes.expire_copy();
+        redraw |= output_viewer.expire_copy();
         redraw |= tools.drain_output();
         tools.remove_stopped();
         redraw |= output_viewer.drain_output();
@@ -111,11 +122,18 @@ fn main() -> io::Result<()> {
             drop(output_snapshot.take());
         }
         let completed = processes.drain_output();
-        if let Some(bridge) = &bridge {
-            for event in bridge.drain() {
+        {
+            for event in bridge
+                .iter()
+                .flat_map(|b| b.drain())
+                .filter(|e| !codex::is_codex(&e.session_id))
+                .chain(codex_events.drain(..))
+            {
+                app.activity.observe_limits(&event);
                 if processes.is_running(&event.session_id) {
                     redraw = true;
-                    let visible = processes.active_id() == Some(event.session_id.as_str())
+                    let visible = chat_panel.is_none()
+                        && processes.active_id() == Some(event.session_id.as_str())
                         && app.focused_panel == FocusPanel::Dialogue
                         && !app.help_visible
                         && !app.input_active()
@@ -123,6 +141,16 @@ fn main() -> io::Result<()> {
                         && tools.active_id().is_none()
                         && output_viewer.active_id().is_none();
                     let id = event.session_id.clone();
+                    if let Some(arm) = &mut app.armed
+                        && arm.id == id
+                    {
+                        if event.hook_event_name == "Stop" {
+                            arm.stopped = true;
+                        }
+                        if event.hook_event_name == "UserPromptSubmit" {
+                            arm.stopped = false;
+                        }
+                    }
                     if app.activity.apply(event, visible) {
                         let (desktop, sound) = app.notification_settings();
                         notifier.notify(desktop, sound, app.activity.states[&id]);
@@ -135,7 +163,8 @@ fn main() -> io::Result<()> {
                 }
             }
         }
-        if app.focused_panel == FocusPanel::Dialogue
+        if chat_panel.is_none()
+            && app.focused_panel == FocusPanel::Dialogue
             && !app.input_active()
             && !app.help_visible
             && app.popup.is_none()
@@ -158,10 +187,42 @@ fn main() -> io::Result<()> {
         if completed
             || (!app.input_active() && last_history_refresh.elapsed() >= Duration::from_secs(2))
         {
+            app.activity.refresh_limits();
             app.sync_live_sessions(&processes.open_sessions());
             last_history_refresh = Instant::now();
         }
-        redraw |= app.poll_history(&processes);
+        let mut bound = Vec::new();
+        let history_updated = app.poll_history(&mut processes, |old, new| {
+            for id in [&mut tracked_chat, &mut previous_chat] {
+                if id.as_deref() == Some(old) {
+                    *id = Some(new.to_owned());
+                }
+            }
+            bound.push(new.to_owned());
+            tools.rebind_tool(old, new);
+            if let Some(panel) = &mut chat_panel {
+                panel.rebind(old, new);
+            }
+        });
+        if history_updated {
+            for session in &app.sessions {
+                if let Some(snap) = &session.codex
+                    && processes.is_running(&session.id)
+                    && let Some(event) =
+                        app.activity
+                            .codex_update(&session.id, snap, bound.contains(&session.id))
+                {
+                    codex_events.push(event);
+                }
+            }
+        }
+        let theme = theme.for_chat(processes.active_id());
+        redraw |= history_updated;
+        if app.armed.as_ref().is_some_and(|arm| {
+            processes.active_id() != Some(&arm.id) || !processes.is_running(&arm.id)
+        }) {
+            app.armed = None;
+        }
         workspace_manager.cancel_if_needed(&notes);
         if notes.sync(processes.active_id()) {
             if !workspace_manager.finish(
@@ -203,11 +264,16 @@ fn main() -> io::Result<()> {
                 popup.hint = "По названиям".into();
                 chat_search::publish(&mut popup);
                 if all && !popup.query.trim().is_empty() {
-                    let sources = search::sources(
+                    let mut sources = search::sources(
                         &app.sessions,
                         |id| app.display_title_for_id(id),
                         notes.catalog(),
                     );
+                    if let Some(state) = &popup.search
+                        && state.group.is_some()
+                    {
+                        sources.retain(|s| state.catalog.iter().any(|r| r.id == s.id));
+                    }
                     if search_worker
                         .request(popup.query.clone(), sources)
                         .is_some()
@@ -301,6 +367,34 @@ fn main() -> io::Result<()> {
                 Err(e) => dialog.error = Some(e.to_string()),
             }
         }
+        if history_updated
+            && chat_panel.is_none()
+            && !leader
+            && inputs.is_none()
+            && !app.input_active()
+            && !app.help_visible
+            && app.popup.is_none()
+            && app.focused_panel == FocusPanel::Dialogue
+            && output_viewer.active_id().is_none()
+            && tools.active_id().is_none()
+            && !notes.exit_requested
+            && let Some(due) = flow::pending(&app, processes.active_id())
+            && {
+                inputs = rx.try_recv().ok();
+                inputs.is_none()
+            }
+        {
+            app.armed = None;
+            match due {
+                Ok((path, slug, to_codex)) => start_cli_action(
+                    AppAction::Flow(path, slug, to_codex, None),
+                    &mut processes,
+                    &mut app,
+                    chat_area,
+                )?,
+                Err(reason) => app.status = reason.to_owned(),
+            }
+        }
         processes.resize(chat_area);
         if let Some(area) = note_area {
             notes.resize(area);
@@ -343,16 +437,44 @@ fn main() -> io::Result<()> {
                     }
                     return;
                 }
+                if let Some(panel) = &chat_panel {
+                    panel.draw(frame,&processes,&app,theme);
+                    return;
+                }
+                let lines = processes.active_lines();
                 mouse_layout = ui::render(
                     frame,
                     &mut app,
                     theme,
-                    &processes.active_lines(),
+                    &lines,
                     &processes.open_sessions(),
                     processes.active_title(),
                     processes.active_cursor(),
                     &notes,
                 );
+                copy_buttons.clear();
+                if chat_selection_enabled
+                    && processes.active_id().is_some()
+                    && !app.input_active()
+                    && !app.help_visible
+                    && app.popup.is_none()
+                    && chat_area.width > 2
+                    && chat_area.height > 2
+                {
+                    for block in pty::PtyManager::copy_blocks(&lines) {
+                        if block.row >= chat_area.height - 2 {
+                            continue;
+                        }
+                        let x = chat_area.right() - 1;
+                        let y = chat_area.y + 1 + block.row;
+                        frame.render_widget(
+                            ratatui::text::Span::styled("⧉", theme.active_chat()),
+                            ratatui::layout::Rect::new(x, y, 1, 1),
+                        );
+                        copy_buttons.push((x, y, block));
+                    }
+                }
+                if leader { ui::flow_keys(frame,&app,theme); }
             })?;
             crossterm::execute!(io::stdout(), crossterm::terminal::EndSynchronizedUpdate)?;
         }
@@ -375,7 +497,9 @@ fn main() -> io::Result<()> {
                 _ => SetCursorStyle::DefaultUserShape,
             }
         };
-        terminal_guard.set_orange_cursor(orange_cursor)?;
+        terminal_guard.set_cursor_color(
+            orange_cursor.then(|| processes.active_id().is_some_and(codex::is_codex)),
+        )?;
         if last_cursor_style != Some(cursor_style) {
             crossterm::execute!(io::stdout(), cursor_style)?;
             last_cursor_style = Some(cursor_style);
@@ -405,6 +529,26 @@ fn main() -> io::Result<()> {
                 continue;
             }
             key_pending = matches!(input, Event::Key(_));
+            if let Some(panel) = &mut chat_panel {
+                if let Event::Key(key) = input {
+                    if panel.key(key, &mut processes, &tools, &mut app) {
+                        chat_panel = None;
+                    }
+                    redraw = true;
+                }
+                continue;
+            }
+            if file_click && let Event::Mouse(mouse) = &input {
+                match mouse.kind {
+                    MouseEventKind::Up(MouseButton::Left) => {
+                        file_click = false;
+                        continue;
+                    }
+                    MouseEventKind::Drag(MouseButton::Left) => continue,
+                    MouseEventKind::Down(_) => file_click = false,
+                    _ => {}
+                }
+            }
             if let Some(id) = tools.active_id() {
                 if id != "file"
                     && matches!(input,Event::Key(k) if k.kind==KeyEventKind::Press && k.modifiers==KeyModifiers::ALT && matches!(k.code,KeyCode::Char(c) if app::App::shortcut_character(c)=='p'))
@@ -427,6 +571,191 @@ fn main() -> io::Result<()> {
                 processes.clear_selection();
                 output_viewer.clear_selection();
                 workspace_manager.cancel_from_editor_key(key, &app, &mut notes);
+            }
+            let search = app
+                .popup
+                .as_ref()
+                .and_then(|p| p.search.as_ref())
+                .is_some_and(|s| s.preview.is_none());
+            let can_open = output_viewer.active_id().is_none()
+                && !app.help_visible
+                && !app.input_active()
+                && !notes.exit_requested
+                && (search
+                    || app
+                        .popup
+                        .as_ref()
+                        .is_some_and(|p| p.kind == workspace::Kind::Flows)
+                    || (app.popup.is_none() && app.focused_panel != FocusPanel::Notes));
+            // A repeat of the menu choice must not become a global shortcut or PTY input.
+            if let Event::Key(key) = &input {
+                if key.kind == KeyEventKind::Repeat && menu_key == Some(key.code) {
+                    continue;
+                }
+                if key.kind == KeyEventKind::Press || menu_key == Some(key.code) {
+                    menu_key = None;
+                }
+            }
+            // Keep a held Alt local to the visible menu (especially X, normally close).
+            if leader
+                && let Event::Key(key) = &mut input
+                && key.modifiers.contains(KeyModifiers::ALT)
+                && let KeyCode::Char(ch) = key.code
+            {
+                let command = app::App::shortcut_character(ch);
+                if matches!(
+                    (search, command),
+                    (true, 'f' | 'c') | (false, 'd' | 'x' | 's')
+                ) || (app.popup.is_none() && matches!(command, 'a' | 'b' | 'n' | 't'))
+                {
+                    key.modifiers.remove(KeyModifiers::ALT);
+                }
+            }
+            if leader
+                && (matches!(input, Event::Paste(_))
+                    || matches!(input, Event::Key(k) if k.kind==KeyEventKind::Press && k.modifiers.contains(KeyModifiers::ALT)))
+            {
+                leader = false;
+            }
+            if leader {
+                let Event::Key(key) = &input else {
+                    if matches!(input, Event::Mouse(m) if matches!(m.kind, MouseEventKind::Down(_)))
+                    {
+                        leader = false;
+                    }
+                    continue;
+                };
+                if key.kind != KeyEventKind::Press {
+                    continue;
+                }
+                leader = false;
+                let KeyCode::Char(ch) = key.code else {
+                    continue;
+                };
+                let command = app::App::shortcut_character(ch);
+                if !can_open
+                    || !(key.modifiers.is_empty()
+                        || (command == 't' && key.modifiers == KeyModifiers::SHIFT))
+                {
+                    continue;
+                }
+                menu_key = Some(key.code);
+                if let Some(popup) = &mut app.popup
+                    && let Some(state) = &mut popup.search
+                    && matches!(command, 'f' | 'c')
+                    && state.preview.is_none()
+                {
+                    let selected = state
+                        .rows
+                        .get(popup.selected)
+                        .and_then(|r| Some((r.project.clone(), r.flow.clone()?)));
+                    if command == 'f' && (state.group.is_some() || selected.is_some()) {
+                        state.group = if state.group.is_some() {
+                            None
+                        } else {
+                            selected
+                        };
+                        popup.query.clear();
+                        search_query_sent.clear();
+                    } else if let Some((path, slug)) = selected {
+                        let codex = codex::is_codex(&state.rows[popup.selected].id);
+                        popup.hint = match flow::prompt(&path, &slug, codex, None)
+                            .and_then(|text| write_clipboard(&text))
+                        {
+                            Ok(true) => "Команда скопирована".into(),
+                            Ok(false) => "Команда отправлена через OSC 52".into(),
+                            Err(e) => format!("Ошибка копирования: {e}"),
+                        };
+                    } else {
+                        popup.hint = "Команда z-flow не найдена".into();
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if search {
+                    continue;
+                }
+                match command {
+                    't' if app.popup.is_none() => {
+                        chat_panel = chat_panel::Panel::open(&processes);
+                        if chat_panel.is_none() {
+                            app.status = "Нет открытых чатов".into();
+                        }
+                    }
+                    's' => app.popup = Some(flow::panel(&app)),
+                    'a' if app.popup.is_none() => flow::toggle(&mut app, processes.active_id()),
+                    'b' if app.popup.is_none() => {
+                        match flow::chat_to_bind(&app, processes.active_id()) {
+                            Some(id) => app.popup = Some(flow::bind_panel(&app, &id)),
+                            None => app.status = "Выберите чат".into(),
+                        }
+                    }
+                    'n' if app.popup.is_none() => {
+                        app.begin_new_chat(
+                            processes.active_project_path(),
+                            processes
+                                .open_sessions()
+                                .into_iter()
+                                .map(|s| s.project_path)
+                                .collect(),
+                        );
+                        if let Some(d) = &mut app.new_chat_dialog {
+                            d.choose_agent = true;
+                        }
+                    }
+                    'd' | 'x' => {
+                        let task = if let Some(popup) = &app.popup {
+                            popup
+                                .filtered()
+                                .get(popup.selected)
+                                .map(|row| match popup.entries.first() {
+                                    Some(entry)
+                                        if matches!(
+                                            entry.target,
+                                            workspace::Target::Launch(..)
+                                        ) =>
+                                    {
+                                        entry
+                                    }
+                                    _ => *row,
+                                })
+                                .and_then(|e| match &e.target {
+                                    workspace::Target::Task(path, slug)
+                                    | workspace::Target::Launch(path, slug) => {
+                                        Some((path.clone(), slug.clone()))
+                                    }
+                                    _ => None,
+                                })
+                        } else {
+                            flow::selected(&app, processes.active_id())
+                        };
+                        if let Some((path, slug)) = task {
+                            app.popup = None;
+                            start_cli_action(
+                                AppAction::Flow(path, slug, command == 'x', None),
+                                &mut processes,
+                                &mut app,
+                                chat_area,
+                            )?;
+                        } else {
+                            app.status = "Выберите задачу z-flow · Alt+Space S".into();
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if can_open
+                && let Event::Key(key) = &input
+                && ((key.modifiers == KeyModifiers::ALT
+                    && matches!(key.code, KeyCode::Char(' ' | '5')))
+                    || (key.modifiers.is_empty()
+                        && key.code == KeyCode::Char(' ')
+                        && app.popup.is_none()
+                        && app.focused_panel == FocusPanel::Projects))
+            {
+                leader = key.kind == KeyEventKind::Press;
+                continue;
             }
             if let Event::Key(key) = &input
                 && let Some(panel) = commands::numbered_panel(key)
@@ -522,6 +851,44 @@ fn main() -> io::Result<()> {
                 if let Some(target) = chosen {
                     app.popup = None;
                     match target {
+                        workspace::Target::Task(path, slug) => {
+                            app.popup = Some(flow::detail(&app, path, slug));
+                            continue;
+                        }
+                        workspace::Target::Launch(path, slug) => {
+                            start_cli_action(
+                                AppAction::Flow(path, slug, false, None),
+                                &mut processes,
+                                &mut app,
+                                chat_area,
+                            )?;
+                            continue;
+                        }
+                        workspace::Target::State(path, slug, codex, source) => {
+                            start_cli_action(
+                                AppAction::Flow(path, slug, codex, Some(source)),
+                                &mut processes,
+                                &mut app,
+                                chat_area,
+                            )?;
+                            continue;
+                        }
+                        workspace::Target::Artifact(path, slug, name) => {
+                            match flow::artifact(&path, &slug, &name)
+                                .and_then(|(text, _)| OutputSnapshot::create(&text))
+                                .and_then(|snapshot| {
+                                    output_viewer.start_output_viewer(
+                                        &snapshot.path,
+                                        &path,
+                                        bounds,
+                                    )?;
+                                    Ok(snapshot)
+                                }) {
+                                Ok(snapshot) => output_snapshot = Some(snapshot),
+                                Err(e) => app.status = format!("Не удалось открыть {name}: {e}"),
+                            }
+                            continue;
+                        }
                         workspace::Target::Workspace(action) => {
                             workspace_manager.handle(
                                 action,
@@ -544,6 +911,21 @@ fn main() -> io::Result<()> {
                         workspace::Target::Chat(id, project) => {
                             let action = app.resume_id(id, project);
                             start_cli_action(action, &mut processes, &mut app, chat_area)?;
+                            continue;
+                        }
+                        workspace::Target::Bind(id, slug) => {
+                            let armed = app.armed.as_ref().is_some_and(|arm| arm.id == id);
+                            let mut status = slug.as_ref().map_or_else(
+                                || "Привязка снята".to_owned(),
+                                |slug| format!("Чат привязан к {slug}"),
+                            );
+                            if app.bind_flow(&id, slug) {
+                                if armed {
+                                    status.push_str(" · автоперенос снят");
+                                }
+                                app.sync_live_sessions(&processes.open_sessions());
+                                app.status = status;
+                            }
                             continue;
                         }
                         workspace::Target::Note(id, path) => {
@@ -646,6 +1028,24 @@ fn main() -> io::Result<()> {
                 if let Some(panel) = commands::numbered_panel(key) {
                     search_worker.cancel();
                     focus_numbered_panel(panel, &mut app, &processes, &mut notes, bounds);
+                    continue;
+                }
+                if shortcut == '6'
+                    && !app.input_active()
+                    && !app.help_visible
+                    && !notes.exit_requested
+                {
+                    app.begin_new_chat(
+                        processes.active_project_path(),
+                        processes
+                            .open_sessions()
+                            .into_iter()
+                            .map(|s| s.project_path)
+                            .collect(),
+                    );
+                    if let Some(d) = &mut app.new_chat_dialog {
+                        d.codex = true;
+                    }
                     continue;
                 }
                 if shortcut == 'w'
@@ -874,7 +1274,7 @@ fn main() -> io::Result<()> {
                     if handled {
                         if let Some(text) = text {
                             let _ = output_viewer.send_mouse(*mouse, bounds);
-                            copy_selection(&text, &mut app);
+                            copy_selection(&text, &mut app, &mut output_viewer);
                         }
                         continue;
                     }
@@ -1010,14 +1410,46 @@ fn main() -> io::Result<()> {
                         continue;
                     }
                 }
+                if chat_selection_enabled
+                    && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && mouse.modifiers == KeyModifiers::CONTROL
+                    && !app.input_active()
+                    && !app.help_visible
+                    && !notes.exit_requested
+                    && chat_area
+                        .inner(ratatui::layout::Margin::new(1, 1))
+                        .contains((mouse.column, mouse.row).into())
+                    && match tools.edit_chat_file(&processes, mouse, chat_area, bounds) {
+                        Ok(opened) => opened,
+                        Err(error) => {
+                            app.status = error.to_string();
+                            true
+                        }
+                    }
+                {
+                    file_click = true;
+                    processes.clear_selection();
+                    continue;
+                }
                 if chat_selection_enabled && !app.input_active() && !app.help_visible {
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                        && let Some(&(_, _, block)) = copy_buttons
+                            .iter()
+                            .find(|&&(x, y, _)| (x, y) == (mouse.column, mouse.row))
+                    {
+                        if let Some(text) = processes.copy_block(chat_area, block) {
+                            selected_fragment = Some(text.clone());
+                            copy_selection(&text, &mut app, &mut processes);
+                        }
+                        continue;
+                    }
                     let (handled, text) = processes.select_mouse(mouse, chat_area);
                     if handled {
                         app.focused_panel = FocusPanel::Dialogue;
                         if let Some(text) = text {
                             let _ = processes.send_mouse(mouse, chat_area);
                             selected_fragment = Some(text.clone());
-                            copy_selection(&text, &mut app);
+                            copy_selection(&text, &mut app, &mut processes);
                         }
                         continue;
                     }
@@ -1406,23 +1838,25 @@ fn request_app_exit(
 
 struct TerminalRestoreGuard {
     enhanced: bool,
-    orange_cursor: bool,
+    cursor_color: Option<bool>,
 }
 
 impl TerminalRestoreGuard {
-    fn set_orange_cursor(&mut self, enabled: bool) -> io::Result<()> {
+    fn set_cursor_color(&mut self, color: Option<bool>) -> io::Result<()> {
         use std::io::Write;
-        if enabled == self.orange_cursor {
+        if color == self.cursor_color {
             return Ok(());
         }
         let mut out = io::stdout().lock();
-        let sequence: &[u8] = if enabled {
+        let sequence: &[u8] = if color == Some(true) {
+            b"\x1b]12;#73E2B8\x1b\\"
+        } else if color.is_some() {
             b"\x1b]12;#D97757\x1b\\"
         } else {
             b"\x1b]112\x1b\\"
         };
         out.write_all(sequence)?;
-        self.orange_cursor = enabled;
+        self.cursor_color = color;
         out.flush()
     }
 }
@@ -1431,11 +1865,14 @@ struct OutputSnapshot {
     path: std::path::PathBuf,
 }
 
-fn copy_selection(text: &str, app: &mut app::App) {
+fn copy_selection(text: &str, app: &mut app::App, source: &mut pty::PtyManager) {
     if text.is_empty() {
+        source.clipboard_done(false);
         return;
     }
-    app.status = match write_clipboard(text) {
+    let result = write_clipboard(text);
+    source.clipboard_done(result.is_ok());
+    app.status = match result {
         Ok(true) => "Выделенный текст чата скопирован".to_owned(),
         Ok(false) => "Текст чата отправлен в буфер обмена терминала (OSC 52)".to_owned(),
         Err(error) => format!("Не удалось скопировать текст: {error}"),
@@ -1521,7 +1958,7 @@ impl Drop for OutputSnapshot {
 
 impl Drop for TerminalRestoreGuard {
     fn drop(&mut self) {
-        let _ = self.set_orange_cursor(false);
+        let _ = self.set_cursor_color(None);
         if self.enhanced {
             let _ = crossterm::execute!(io::stdout(), event::PopKeyboardEnhancementFlags);
         }
@@ -1541,11 +1978,54 @@ fn start_cli_action(
     app: &mut app::App,
     area: ratatui::layout::Rect,
 ) -> io::Result<()> {
+    // Two state files are ambiguous: ask before anything, an armed handoff included, changes.
+    if let AppAction::Flow(path, slug, codex, None) = &action
+        && let Some(popup) = flow::choose_state(path, slug, *codex)
+    {
+        app.popup = Some(popup);
+        return Ok(());
+    }
+    let is_codex = match &action {
+        AppAction::NewChat { .. } => app.new_chat_dialog.as_ref().is_some_and(|d| d.codex),
+        AppAction::Resume { id, .. } => codex::is_codex(id),
+        AppAction::Flow(_, _, codex, _) => *codex,
+    };
     let new_project = match &action {
         AppAction::NewChat { project_path, .. } => Some(project_path.clone()),
         _ => None,
     };
     let result = match action {
+        AppAction::Flow(path, slug, to_codex, source) => {
+            let prompt = if to_codex {
+                match flow::prompt(&path, &slug, true, source) {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        app.status = e.to_string();
+                        return Ok(());
+                    }
+                }
+            } else {
+                None
+            };
+            app.armed = None;
+            processes.start(
+                None,
+                format!("z-flow · {slug}"),
+                &path,
+                if to_codex {
+                    pty::Launch::Codex(prompt.as_deref())
+                } else {
+                    pty::Launch::Flow(&slug, source)
+                },
+                if to_codex {
+                    app.codex_model().map(str::to_owned)
+                } else {
+                    app.current_model()
+                }
+                .as_deref(),
+                area,
+            )
+        }
         AppAction::Resume {
             id,
             project_path,
@@ -1554,8 +2034,12 @@ fn start_cli_action(
             Some(&id),
             app.display_title_for_id(&id),
             &project_path,
-            Some(&id),
-            model.as_deref(),
+            pty::Launch::Resume(&id),
+            if codex::is_codex(&id) {
+                app.codex_model()
+            } else {
+                model.as_deref()
+            },
             area,
         ),
         AppAction::NewChat {
@@ -1571,8 +2055,16 @@ fn start_cli_action(
                 None,
                 format!("Новый чат · {title}"),
                 &project_path,
-                None,
-                model.as_deref(),
+                if is_codex {
+                    pty::Launch::Codex(None)
+                } else {
+                    pty::Launch::New
+                },
+                if is_codex {
+                    app.codex_model()
+                } else {
+                    model.as_deref()
+                },
                 area,
             )
         }
@@ -1589,7 +2081,10 @@ fn start_cli_action(
             }
         }
         Err(error) => {
-            app.status = format!("Не удалось открыть Claude Code: {error}");
+            app.status = format!(
+                "Не удалось открыть {}: {error}",
+                if is_codex { "Codex" } else { "Claude Code" }
+            );
             if let Some(dialog) = &mut app.new_chat_dialog {
                 dialog.error = Some(app.status.clone());
             }

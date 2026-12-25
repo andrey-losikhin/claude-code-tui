@@ -51,3 +51,7 @@ account configuration or notes. Read [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 Merge and release gates are in [maintenance.md](maintenance.md). CI checks apply
 to the exact PR head; document real-account/GUI verification limits separately.
+
+## Codex
+
+Use tests/test_codex_pty.py for synthetic two-agent coverage. Keep CODEX_HOME under the temporary HOME and provide only fake agent binaries on PATH. Never use personal rollout files.

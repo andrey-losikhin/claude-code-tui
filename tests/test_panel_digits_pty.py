@@ -90,25 +90,43 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
     # Keep that fixture isolated rather than relying on a developer's target tree.
     launcher_repo=root/'launcher-repo'
     (launcher_repo/'scripts').mkdir(parents=True)
+    (launcher_repo/'assets').mkdir()
+    shutil.copy2(REPO/'assets/vertuhai-icon.svg',launcher_repo/'assets/vertuhai-icon.svg')
+    for asset in ('cct-agents.ttf','cct-agents.LICENSE'):
+        shutil.copy2(REPO/'assets'/asset,launcher_repo/'assets'/asset)
     for name in ('run.sh','install.sh','scripts/cargo-build.sh'):
         shutil.copy2(REPO/name,launcher_repo/name)
     for profile in ('debug','release'):
         destination=launcher_repo/'target'/profile/'claude-code-tui'
         destination.parent.mkdir(parents=True)
         shutil.copy2(BINARY,destination)
+    real_kitty=shutil.which('kitty',path='/usr/bin:/bin')
+    fc_match=root/'bin/fc-match'
+    fc_match.write_text("#!/bin/sh\nprintf 'CCT Agents'\n")
+    fc_match.chmod(0o755)
     argv=root/'argv'
     for terminal in ('ghostty','kitty'):
         stub=root/'bin'/terminal
-        stub.write_text('#!/usr/bin/python3\nimport json,os,sys\nopen(os.environ["ARGV"],"w").write(json.dumps(sys.argv[1:]))\n')
+        stub.write_text('#!/usr/bin/python3\nimport json,os,sys\nif sys.argv[1:2]==["+runpy"]: sys.exit(int(os.environ.get("NO_FALLBACK","0")))\nopen(os.environ["ARGV"],"w").write(json.dumps(sys.argv[1:]))\n')
         stub.chmod(0o755)
     for compiler in ('cargo','rustc'):
         stub=root/'bin'/compiler
         stub.write_text('#!/bin/sh\nexit 0\n')
         stub.chmod(0o755)
     env.update(PATH=str(root/'bin')+':/usr/bin:/bin',ARGV=str(argv))
-    def assert_args(terminal):
+    def assert_args(terminal,fallback='--allow-fallback=shifted,ascii '):
         args=json.loads(argv.read_text())
-        for digit in range(1,5):
+        if terminal=='kitty':
+            assert 'symbol_map U+F5000-U+F5001 CCT Agents' in args
+            assert 'env CCT_AGENT_ICONS=1' in args
+            if real_kitty:
+                subprocess.run([real_kitty,'--config','NONE',*args[:-1],'--version'],
+                               env=env,check=True,timeout=10,stdout=subprocess.PIPE)
+        if terminal=='kitty':
+            for key in 'abcdefghijklmnopqstuwxyz':
+                assert args[args.index(f'map {fallback}alt+{key}')-1]=='-o'
+            assert not any(a.startswith('map ') and a.endswith('alt+v') for a in args)
+        for digit in (1,2,3,4,6):
             if terminal=='ghostty':
                 assert f'--keybind=alt+digit_{digit}=esc:{digit}' in args
                 assert f'--keybind=alt+{digit}=esc:{digit}' in args
@@ -119,6 +137,18 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
         subprocess.run(['bash',str(launcher_repo/'run.sh'),'--terminal',terminal],env=env,check=True,timeout=10)
         assert_args(terminal)
         subprocess.run(['bash',str(launcher_repo/'install.sh'),'--no-build','--terminal',terminal],env=env,check=True,timeout=10,stdout=subprocess.PIPE)
+        data=root/'data'
+        assert (data/'fonts/claude-code-tui/cct-agents.ttf').read_bytes()==(REPO/'assets/cct-agents.ttf').read_bytes()
+        assert 'Icon=claude-code-tui' in (data/'applications/claude-code-tui.desktop').read_text().splitlines()
+        assert (data/'icons/hicolor/scalable/apps/claude-code-tui.svg').read_bytes()==(REPO/'assets/vertuhai-icon.svg').read_bytes()
         subprocess.run([str(root/'home/.local/bin/claude-code-tui-launch')],env=env,check=True,timeout=10)
         assert_args(terminal)
+    subprocess.run(['bash',str(launcher_repo/'run.sh')],env=env,check=True,timeout=10)
+    assert_args('kitty')
+    subprocess.run(['bash',str(launcher_repo/'install.sh'),'--no-build'],env=env,check=True,timeout=10,stdout=subprocess.PIPE)
+    subprocess.run([str(root/'home/.local/bin/claude-code-tui-launch')],env=env,check=True,timeout=10)
+    assert_args('kitty')
+    env['NO_FALLBACK']='1'
+    subprocess.run([str(root/'home/.local/bin/claude-code-tui-launch')],env=env,check=True,timeout=10)
+    assert_args('kitty','')
     print('PASS: run.sh and installed launcher scope Ghostty/Kitty Alt+digits overrides to the application window')

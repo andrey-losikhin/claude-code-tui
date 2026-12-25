@@ -11,6 +11,7 @@ use crate::sessions::{self, Session};
 pub enum SidebarRow {
     Project(PathBuf),
     Session(usize),
+    Flow(PathBuf, String, usize),
     ShowMore(PathBuf),
     ShowLess(PathBuf),
 }
@@ -29,6 +30,7 @@ pub enum AppAction {
         project_path: PathBuf,
         model: Option<String>,
     },
+    Flow(PathBuf, String, bool, Option<crate::flow::StateSource>),
     NewChat {
         project_path: PathBuf,
         model: Option<String>,
@@ -54,17 +56,78 @@ pub struct App {
     pub renaming: bool,
     pub new_chat_dialog: Option<NewChatDialog>,
     pub selecting_model: bool,
+    pub editing_codex_model: bool,
     pub input_buffer: String,
     pub status: String,
     pub help_visible: bool,
     pub help_scroll: u16,
     pub help_scroll_limit: u16,
+    pub folded: HashSet<(PathBuf, String)>,
+    pub armed: Option<crate::flow::Arm>,
     shown_chats: HashMap<PathBuf, usize>,
     config: UserConfig,
     rename_session_id: Option<String>,
     config_writable: bool,
     history_scanner: sessions::HistoryScanner,
     history: Result<sessions::ScanResult, String>,
+}
+
+// A scan may predate a binding change, so the bindings are laid over every result.
+fn overlay_bindings(chats: &mut [Session], bindings: &HashMap<String, String>) {
+    for chat in chats {
+        let flow = sessions::binding(bindings, &chat.id)
+            .map(str::to_owned)
+            .or_else(|| chat.detected_flow.clone());
+        if chat.flow != flow {
+            chat.flow = flow;
+            // The handoff phrase was matched against the previous task.
+            chat.context.handoff = false;
+        }
+    }
+}
+
+// Everything keyed by a pending Codex id moves to the id of its rollout.
+fn rebind_chat(
+    config: &mut UserConfig,
+    popup: Option<&mut crate::workspace::Popup>,
+    old: &str,
+    new: &str,
+) {
+    if config.pinned_sessions.remove(old) {
+        config.pinned_sessions.insert(new.into());
+    }
+    if let Some(title) = config.renamed_sessions.remove(old) {
+        config.renamed_sessions.insert(new.into(), title);
+    }
+    if let Some(slug) = config.session_flows.remove(old) {
+        config.session_flows.insert(new.into(), slug);
+    }
+    for entry in popup.into_iter().flat_map(|popup| &mut popup.entries) {
+        if let crate::workspace::Target::Bind(id, _) = &mut entry.target
+            && id == old
+        {
+            *id = new.into();
+        }
+    }
+}
+
+fn codex_limits(sessions: &[Session], now: u64) -> crate::events::AgentLimits {
+    let mut limits = crate::events::AgentLimits::default();
+    for session in sessions {
+        if let Some(snap) = &session.codex {
+            let seen = snap.limits_at.unwrap_or_else(|| {
+                session
+                    .updated_at
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs())
+            });
+            limits.merge(
+                &crate::events::AgentLimits::from_usage(&snap.usage, seen),
+                now,
+            );
+        }
+    }
+    limits
 }
 
 impl App {
@@ -82,6 +145,9 @@ impl App {
     pub fn saved_layout(&self) -> crate::config::LayoutConfig {
         self.config.layout.clone()
     }
+    pub fn codex_model(&self) -> Option<&str> {
+        self.config.codex_model.as_deref()
+    }
     pub fn workspace_model(&self) -> Option<String> {
         self.current_model()
     }
@@ -91,6 +157,7 @@ impl App {
     ) -> Option<String> {
         self.config.layout = snapshot.layout.clone();
         self.config.selected_model = snapshot.model.clone();
+        self.config.codex_model = snapshot.codex_model.clone();
         self.maximized = snapshot.maximized;
         self.focused_panel = snapshot.focus;
         if self.save_config() {
@@ -186,7 +253,7 @@ impl App {
         self.config.orange_accent = !self.config.orange_accent;
         if self.save_config() {
             self.status = if self.config.orange_accent {
-                "Акцент: оранжевый · Alt+Y"
+                "Акцент: оранжевый Claude / мятный Codex · Alt+Y"
             } else {
                 "Акцент: палитра терминала · Alt+Y"
             }
@@ -226,15 +293,38 @@ impl App {
     pub fn load() -> Self {
         let (config, config_error) = config::load();
         let config_writable = config_error.is_none();
-        let collapsed_projects = config.collapsed_projects.clone();
         let mut history_scanner = sessions::HistoryScanner::new();
         let history = match sessions::default_history_path() {
             Some(root) => history_scanner
-                .initial_scan(root, config.session_projects.clone())
+                .initial_scan(
+                    root,
+                    config.session_projects.clone(),
+                    config.session_flows.clone(),
+                )
                 .map_err(|error| format!("Не удалось прочитать историю: {error}")),
             None => Err("Переменная HOME не задана".to_owned()),
         };
-        let mut app = Self {
+        let mut app = Self::with_config(config, config_writable, history_scanner, history);
+        app.reload_sessions();
+        if config::usage_enabled() {
+            app.activity.load_limits(config::limits_path());
+            app.refresh_codex_limits();
+        }
+        if let Some(error) = config_error {
+            app.status.push_str(" · ");
+            app.status.push_str(&error);
+        }
+        app
+    }
+
+    fn with_config(
+        config: UserConfig,
+        config_writable: bool,
+        history_scanner: sessions::HistoryScanner,
+        history: Result<sessions::ScanResult, String>,
+    ) -> Self {
+        let collapsed_projects = config.collapsed_projects.clone();
+        Self {
             maximized: false,
             project: Default::default(),
             performance: String::new(),
@@ -257,24 +347,47 @@ impl App {
             renaming: false,
             new_chat_dialog: None,
             selecting_model: false,
+            editing_codex_model: false,
             input_buffer: String::new(),
             status: String::new(),
             help_visible: false,
             help_scroll: 0,
             help_scroll_limit: 0,
+            folded: HashSet::new(),
+            armed: None,
             shown_chats: HashMap::new(),
             config,
             rename_session_id: None,
             config_writable,
             history_scanner,
             history,
-        };
-        app.reload_sessions();
-        if let Some(error) = config_error {
-            app.status.push_str(" · ");
-            app.status.push_str(&error);
         }
-        app
+    }
+
+    pub fn flow_binding(&self, id: &str) -> Option<&str> {
+        sessions::binding(&self.config.session_flows, id)
+    }
+
+    fn drop_handoff(&mut self, id: &str) {
+        self.armed.take_if(|arm| arm.id == id);
+    }
+
+    /// Binds the chat to a task, or removes the binding; `false` if it was not saved.
+    /// A handoff armed for the previous task is dropped.
+    pub fn bind_flow(&mut self, id: &str, slug: Option<String>) -> bool {
+        let previous = self.config.session_flows.clone();
+        match slug {
+            Some(slug) => self.config.session_flows.insert(id.to_owned(), slug),
+            None => self.config.session_flows.remove(id),
+        };
+        if !self.save_config() {
+            self.config.session_flows = previous;
+            return false;
+        }
+        self.drop_handoff(id);
+        overlay_bindings(&mut self.sessions, &self.config.session_flows);
+        self.refresh_rows();
+        true
     }
 
     pub fn reload_sessions(&mut self) {
@@ -285,17 +398,44 @@ impl App {
         self.reload_with_open_sessions(open, true, true);
     }
 
-    pub fn poll_history(&mut self, processes: &crate::pty::PtyManager) -> bool {
+    pub fn poll_history(
+        &mut self,
+        processes: &mut crate::pty::PtyManager,
+        mut rebind: impl FnMut(&str, &str),
+    ) -> bool {
         if self.input_active() {
             return false;
         }
         if let Some(result) = self.history_scanner.take_result() {
+            if let Ok(scan) = &result {
+                processes.bind_codex(&scan.sessions, |old, new| {
+                    rebind(old, new);
+                    for snapshot in &mut self.config.workspaces {
+                        snapshot.bind_codex(old, new);
+                    }
+                    if let Some(s) = self.sessions.iter_mut().find(|s| s.id == old) {
+                        s.id = new.into();
+                    }
+                    rebind_chat(&mut self.config, self.popup.as_mut(), old, new);
+                });
+            }
             self.history = result.map_err(|error| format!("Не удалось прочитать историю: {error}"));
+            self.refresh_codex_limits();
             let preserve_status = self.status != "0 чатов";
             self.reload_with_open_sessions(&processes.open_sessions(), preserve_status, false);
             return true;
         }
         false
+    }
+
+    // Taken from every rollout: the newest file may be an old chat with an expired window.
+    fn refresh_codex_limits(&mut self) {
+        if !config::usage_enabled() {
+            return;
+        }
+        let Ok(scan) = &self.history else { return };
+        let limits = codex_limits(&scan.sessions, crate::events::unix_now());
+        self.activity.set_codex_limits(limits);
     }
 
     fn reload_with_open_sessions(
@@ -307,7 +447,12 @@ impl App {
         let selected_control = self
             .selected_row
             .and_then(|index| self.rows.get(index))
-            .filter(|row| matches!(row, SidebarRow::ShowMore(_) | SidebarRow::ShowLess(_)))
+            .filter(|row| {
+                matches!(
+                    row,
+                    SidebarRow::Flow(..) | SidebarRow::ShowMore(_) | SidebarRow::ShowLess(_)
+                )
+            })
             .cloned();
         let active_id = self
             .selected_session
@@ -337,6 +482,9 @@ impl App {
         }
         let mut mapping_changed = false;
         for running in open {
+            if running.id.starts_with("pending-codex-") {
+                continue;
+            }
             project_hints.insert(running.id.clone(), running.project_path.clone());
             if self.config.session_projects.get(&running.id) != Some(&running.project_path) {
                 self.config
@@ -347,7 +495,11 @@ impl App {
         }
         if request_history {
             if let Some(path) = sessions::default_history_path() {
-                self.history_scanner.request(path, project_hints);
+                self.history_scanner.request(
+                    path,
+                    project_hints,
+                    self.config.session_flows.clone(),
+                );
             } else {
                 self.history = Err("Переменная HOME не задана".to_owned());
             }
@@ -373,6 +525,7 @@ impl App {
                     .iter()
                     .find(|session| session.id == running.id);
                 sessions.push(Session {
+                    codex: None,
                     history_path: previous.and_then(|session| session.history_path.clone()),
                     id: running.id.clone(),
                     project_path: running.project_path.clone(),
@@ -380,6 +533,9 @@ impl App {
                         .map(|session| session.title.clone())
                         .unwrap_or_else(|| running.title.clone()),
                     custom_title: previous.and_then(|session| session.custom_title.clone()),
+                    context: previous.map(|s| s.context).unwrap_or_default(),
+                    flow: previous.and_then(|session| session.flow.clone()),
+                    detected_flow: previous.and_then(|session| session.detected_flow.clone()),
                     git_branch: previous.and_then(|session| session.git_branch.clone()),
                     updated_at: previous
                         .map(|session| session.updated_at)
@@ -387,6 +543,7 @@ impl App {
                 });
             }
         }
+        overlay_bindings(&mut sessions, &self.config.session_flows);
         sessions.sort_by(|left, right| {
             right
                 .updated_at
@@ -415,6 +572,9 @@ impl App {
                     && old.project_path == new.project_path
                     && old.title == new.title
                     && old.custom_title == new.custom_title
+                    && old.context == new.context
+                    && old.flow == new.flow
+                    && old.detected_flow == new.detected_flow
                     && old.git_branch == new.git_branch
                     && old.updated_at == new.updated_at
             });
@@ -538,7 +698,14 @@ impl App {
             }
             KeyCode::Char(character) if Self::shortcut_character(character) == 'm' => {
                 self.selecting_model = true;
-                self.input_buffer = self.config.selected_model.clone().unwrap_or_default();
+                self.editing_codex_model = matches!(self.selected_row.and_then(|i|self.rows.get(i)),Some(SidebarRow::Session(i)) if crate::codex::is_codex(&self.sessions[*i].id));
+                self.input_buffer = if self.editing_codex_model {
+                    &self.config.codex_model
+                } else {
+                    &self.config.selected_model
+                }
+                .clone()
+                .unwrap_or_default();
             }
             KeyCode::Char(character) if Self::shortcut_character(character) == 'o' => {
                 return self.resume_action();
@@ -596,11 +763,38 @@ impl App {
         self.refresh_rows();
     }
 
+    pub fn project_hidden(&self, path: &Path) -> bool {
+        self.config.hidden_projects.contains(path)
+    }
+
+    pub fn stage(&self, project: &Path, slug: &str) -> Option<&str> {
+        let key = (project.to_owned(), slug.to_owned());
+        self.history
+            .as_ref()
+            .ok()?
+            .stages
+            .get(&key)
+            .map(String::as_str)
+    }
+
+    // Thousands of context tokens in the folder's most recent chat that has reported any.
+    pub fn flow_thousands(&self, project: &Path, slug: &str) -> u64 {
+        self.sessions
+            .iter()
+            .filter(|s| {
+                s.project_path == project && s.flow.as_deref() == Some(slug) && s.context.tokens > 0
+            })
+            .max_by_key(|s| s.updated_at)
+            .map_or(0, |s| s.context.tokens / 1000)
+    }
+
     pub fn hidden_chats(&self, project: &Path) -> usize {
         self.sessions
             .iter()
             .filter(|session| session.project_path == project)
-            .count()
+            .map(|s| (s.flow.is_some(), s.flow.as_ref().unwrap_or(&s.id)))
+            .collect::<HashSet<_>>()
+            .len()
             .saturating_sub(*self.shown_chats.get(project).unwrap_or(&10))
     }
 
@@ -617,6 +811,10 @@ impl App {
                 continue;
             }
             if !query.is_empty()
+                && !session
+                    .flow
+                    .as_ref()
+                    .is_some_and(|slug| slug.to_lowercase().contains(&query))
                 && !self.display_title(index).to_lowercase().contains(&query)
                 && !session
                     .project_path
@@ -655,21 +853,50 @@ impl App {
         }
 
         self.rows.clear();
-        for (project_path, session_indices) in groups {
+        let mut projects: Vec<_> = groups.into_iter().collect();
+        // Stable sort preserves the existing path order for ordinary projects.
+        projects.sort_by_key(|(path, _)| {
+            crate::codex::scratch_chat(path)
+                .map(|(date, number)| (std::cmp::Reverse(date.to_owned()), number))
+        });
+        for (project_path, session_indices) in projects {
             self.rows.push(SidebarRow::Project(project_path.clone()));
             if !self.collapsed_projects.contains(&project_path) || !query.is_empty() {
-                let total = session_indices.len();
+                let mut groups = Vec::<Vec<usize>>::new();
+                let mut positions = HashMap::new();
+                for index in session_indices {
+                    if let Some(slug) = self.sessions[index].flow.as_ref() {
+                        let pos = *positions.entry(slug).or_insert_with(|| {
+                            groups.push(Vec::new());
+                            groups.len() - 1
+                        });
+                        groups[pos].push(index);
+                    } else {
+                        groups.push(vec![index]);
+                    }
+                }
+                let total = groups.len();
                 let limit = if query.is_empty() {
                     *self.shown_chats.get(&project_path).unwrap_or(&10)
                 } else {
                     total
                 };
-                self.rows.extend(
-                    session_indices
-                        .into_iter()
-                        .take(limit)
-                        .map(SidebarRow::Session),
-                );
+                for indices in groups.into_iter().take(limit) {
+                    if let Some(slug) = &self.sessions[indices[0]].flow {
+                        self.rows.push(SidebarRow::Flow(
+                            project_path.clone(),
+                            slug.clone(),
+                            indices.len(),
+                        ));
+                        if query.is_empty()
+                            && self.folded.contains(&(project_path.clone(), slug.clone()))
+                        {
+                            continue;
+                        }
+                    }
+                    self.rows
+                        .extend(indices.into_iter().map(SidebarRow::Session));
+                }
                 if total > limit {
                     self.rows.push(SidebarRow::ShowMore(project_path.clone()));
                 }
@@ -715,9 +942,10 @@ impl App {
 
     fn selected_project_path(&self) -> Option<PathBuf> {
         match self.selected_row.and_then(|index| self.rows.get(index))? {
-            SidebarRow::Project(path) | SidebarRow::ShowMore(path) | SidebarRow::ShowLess(path) => {
-                Some(path.clone())
-            }
+            SidebarRow::Flow(path, ..)
+            | SidebarRow::Project(path)
+            | SidebarRow::ShowMore(path)
+            | SidebarRow::ShowLess(path) => Some(path.clone()),
             SidebarRow::Session(index) => self
                 .sessions
                 .get(*index)
@@ -752,6 +980,14 @@ impl App {
             .and_then(|index| self.rows.get(index))
             .cloned()
         {
+            Some(SidebarRow::Flow(path, slug, _)) => {
+                let key = (path, slug);
+                if !self.folded.remove(&key) {
+                    self.folded.insert(key);
+                }
+                self.refresh_rows();
+                None
+            }
             Some(SidebarRow::ShowMore(path)) => {
                 let first_new = self.selected_row;
                 let count = self.shown_chats.entry(path).or_insert(10);
@@ -797,7 +1033,9 @@ impl App {
         let selected_row = self.selected_row.and_then(|index| self.rows.get(index))?;
         let index = match selected_row {
             SidebarRow::Session(index) => *index,
-            SidebarRow::ShowMore(_) | SidebarRow::ShowLess(_) => return None,
+            SidebarRow::Flow(..) | SidebarRow::ShowMore(_) | SidebarRow::ShowLess(_) => {
+                return None;
+            }
             SidebarRow::Project(path) => self
                 .selected_session
                 .filter(|index| {
@@ -874,7 +1112,7 @@ impl App {
                     .get(*index)
                     .is_some_and(|session| &session.project_path == path)
             }),
-            Some(SidebarRow::ShowMore(_) | SidebarRow::ShowLess(_)) => None,
+            Some(SidebarRow::Flow(..) | SidebarRow::ShowMore(_) | SidebarRow::ShowLess(_)) => None,
             None => self.selected_session,
         };
         let Some(index) = selected_index else {
@@ -928,7 +1166,12 @@ impl App {
 
     fn commit_model(&mut self) {
         let model = self.input_buffer.trim().to_owned();
-        self.config.selected_model = (!model.is_empty()).then_some(model);
+        let target = if self.editing_codex_model {
+            &mut self.config.codex_model
+        } else {
+            &mut self.config.selected_model
+        };
+        *target = (!model.is_empty()).then_some(model);
         self.selecting_model = false;
         self.input_buffer.clear();
         self.save_config();
@@ -950,7 +1193,7 @@ impl App {
                     .get(*index)
                     .is_some_and(|session| &session.project_path == path)
             }),
-            Some(SidebarRow::ShowMore(_) | SidebarRow::ShowLess(_)) => None,
+            Some(SidebarRow::Flow(..) | SidebarRow::ShowMore(_) | SidebarRow::ShowLess(_)) => None,
             None => self.selected_session,
         };
         let Some(id) = selected_index
@@ -1042,6 +1285,225 @@ impl App {
                 self.status = format!("Не удалось сохранить настройки: {error}");
                 false
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::{Entry, Kind, Popup, Target};
+    use serde_json::{Value, json};
+    use std::fs;
+
+    const PENDING: &str = "pending-codex-new";
+    const SAVED: &str = "Состояние сохранено. Продолжение в новом диалоге: ";
+
+    fn chat(id: &str, detected: Option<&str>) -> Session {
+        Session {
+            codex: None,
+            id: id.into(),
+            project_path: "/work".into(),
+            history_path: None,
+            title: id.into(),
+            custom_title: None,
+            context: Default::default(),
+            flow: detected.map(str::to_owned),
+            detected_flow: detected.map(str::to_owned),
+            git_branch: None,
+            updated_at: std::time::UNIX_EPOCH,
+        }
+    }
+
+    fn jsonl(rows: &[Value]) -> String {
+        rows.iter().map(|row| format!("{row}\n")).collect()
+    }
+
+    #[test]
+    fn manual_binding_overrides_survives_and_unbinds() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let claude = root.join("claude");
+        let codex = root.join("codex/sessions");
+        let project = root.join("project");
+        fs::create_dir_all(&claude).unwrap();
+        fs::create_dir_all(&codex).unwrap();
+        fs::write(
+            claude.join("chat.jsonl"),
+            jsonl(&[
+                json!({"type":"user","sessionId":"chat","cwd":project,
+                    "message":{"content":"/z-flow a"}}),
+                json!({"type":"assistant","sessionId":"chat","message":{
+                    "usage":{"input_tokens":5000},
+                    "content":format!("{SAVED}`/z-flow b`")}}),
+            ]),
+        )
+        .unwrap();
+        let thread = uuid::Uuid::new_v4().to_string();
+        let permanent = format!("codex-{thread}");
+        let scan = |config: &UserConfig| {
+            let mut found = sessions::scan_both(
+                &claude,
+                &HashMap::new(),
+                &config.session_flows,
+                Some(&codex),
+            )
+            .unwrap()
+            .sessions;
+            found.sort_by(|left, right| left.id.cmp(&right.id));
+            found
+        };
+        let saved = root.join("config.json");
+        let reload = |config: &UserConfig| -> UserConfig {
+            config::write_private(&saved, &serde_json::to_vec_pretty(config).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap()
+        };
+        let mut config = UserConfig::default();
+        for id in ["chat", PENDING] {
+            config.session_flows.insert(id.into(), "b".into());
+        }
+
+        // The new Codex chat has no rollout yet.
+        let mut open = scan(&config);
+        open.push(chat(PENDING, None));
+        overlay_bindings(&mut open, &config.session_flows);
+        assert!(open.iter().all(|s| s.flow.as_deref() == Some("b")));
+        assert_eq!(open.len(), 2);
+
+        fs::write(
+            codex.join(format!("rollout-date-{thread}.jsonl")),
+            jsonl(&[
+                json!({"type":"session_meta","payload":{"id":thread,"cwd":project}}),
+                json!({"type":"event_msg","payload":{"type":"agent_message",
+                    "message":format!("{SAVED}`$zc-flow b`")}}),
+            ]),
+        )
+        .unwrap();
+        rebind_chat(&mut config, None, PENDING, &permanent);
+        let mut config = reload(&config);
+        assert_eq!(config.session_flows.len(), 2);
+        let bound = scan(&config);
+        assert_eq!(bound[0].id, "chat");
+        assert_eq!(bound[0].flow.as_deref(), Some("b"));
+        assert_eq!(bound[0].detected_flow.as_deref(), Some("a"));
+        assert_eq!(bound[0].context.tokens, 5000);
+        assert!(bound[0].context.handoff);
+        assert_eq!(bound[1].id, permanent);
+        assert_eq!(bound[1].flow.as_deref(), Some("b"));
+        assert_eq!(bound[1].detected_flow, None);
+        assert!(bound[1].context.handoff);
+
+        config.session_flows.clear();
+        let mut unbound = bound;
+        overlay_bindings(&mut unbound, &config.session_flows);
+        assert_eq!(unbound[0].flow.as_deref(), Some("a"));
+        assert_eq!(unbound[1].flow, None);
+        let restored = scan(&reload(&config));
+        assert_eq!(restored[0].flow.as_deref(), Some("a"));
+        assert!(!restored[0].context.handoff);
+        assert_eq!(restored[1].flow, None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_scan_and_open_picker_follow_the_binding() {
+        let mut stale = [chat("chat", Some("a")), chat("other", Some("a"))];
+        stale[0].context.handoff = true;
+        let mut config = UserConfig::default();
+        config.session_flows.insert("chat".into(), "b".into());
+        config
+            .session_flows
+            .insert("other".into(), "../escape".into());
+        overlay_bindings(&mut stale, &config.session_flows);
+        assert_eq!(stale[0].flow.as_deref(), Some("b"));
+        assert!(!stale[0].context.handoff);
+        assert_eq!(stale[1].flow.as_deref(), Some("a"));
+
+        let mut popup = Popup::new(
+            Kind::Flows,
+            vec![Entry {
+                label: "demo".into(),
+                target: Target::Bind(PENDING.into(), Some("demo".into())),
+            }],
+        );
+        rebind_chat(&mut config, Some(&mut popup), PENDING, "codex-new");
+        assert!(matches!(
+            &popup.entries[0].target,
+            Target::Bind(id, _) if id == "codex-new"
+        ));
+    }
+
+    #[test]
+    fn codex_limits_use_the_newest_report_of_all_chats() {
+        let report = |age: u64, limits_at: Option<u64>, used: u8, reset: u64| {
+            let mut session = chat("codex", None);
+            session.updated_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(age);
+            session.codex = Some(crate::codex::Snapshot {
+                usage: crate::events::Usage {
+                    percentages: [None, Some(used), None],
+                    resets_at: [Some(reset), None],
+                    ..Default::default()
+                },
+                limits_at,
+                ..Default::default()
+            });
+            session
+        };
+        for (sessions, expected) in [
+            // The newest file has an expired window.
+            ([report(90, None, 70, 95), report(80, None, 40, 200)], 40),
+            // The newest file only repeats an old report.
+            (
+                [report(90, Some(10), 70, 200), report(80, Some(75), 40, 150)],
+                40,
+            ),
+        ] {
+            assert_eq!(
+                codex_limits(&sessions, 100).effective(100),
+                [Some(expected), None]
+            );
+        }
+    }
+
+    #[test]
+    fn rebinding_drops_only_the_handoff_of_that_chat() {
+        for (armed, saved, kept) in [
+            ("chat", true, false),
+            ("other", true, true),
+            ("chat", false, true),
+        ] {
+            let mut app = App::with_config(
+                UserConfig::default(),
+                false,
+                sessions::HistoryScanner::new(),
+                Ok(Default::default()),
+            );
+            app.armed = Some(crate::flow::Arm::for_test(armed));
+            if saved {
+                app.drop_handoff("chat");
+            } else {
+                assert!(!app.bind_flow("chat", Some("b".into())));
+            }
+            assert_eq!(app.armed.is_some(), kept, "{armed} {saved}");
+        }
+    }
+
+    #[test]
+    fn unsaved_binding_is_rolled_back_and_reported() {
+        let mut config = UserConfig::default();
+        config.session_flows.insert("chat".into(), "a".into());
+        // A read-only config fails every save without touching the disk.
+        let mut app = App::with_config(
+            config,
+            false,
+            sessions::HistoryScanner::new(),
+            Ok(Default::default()),
+        );
+        app.sessions.push(chat("chat", Some("a")));
+        for slug in [Some("b".to_owned()), None] {
+            assert!(!app.bind_flow("chat", slug));
+            assert_eq!(app.flow_binding("chat"), Some("a"));
+            assert_eq!(app.sessions[0].flow.as_deref(), Some("a"));
+            assert!(app.status.starts_with("Настройки не сохранены"));
         }
     }
 }

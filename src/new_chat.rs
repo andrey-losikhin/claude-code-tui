@@ -47,6 +47,8 @@ impl DirectoryBrowser {
 
 #[derive(Debug)]
 pub struct NewChatDialog {
+    pub codex: bool,
+    pub choose_agent: bool,
     pub projects: Vec<PathBuf>,
     pub selected: usize,
     pub browser: Option<DirectoryBrowser>,
@@ -79,6 +81,8 @@ impl NewChatDialog {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"));
         Self {
+            codex: false,
+            choose_agent: false,
             projects,
             selected,
             browser: None,
@@ -89,7 +93,10 @@ impl NewChatDialog {
     }
 
     pub fn start_worktree(&mut self) {
-        if self.browser.is_none() && self.selected < self.projects.len() && self.worktree.is_none()
+        if !self.choose_agent
+            && self.browser.is_none()
+            && self.selected < self.projects.len()
+            && self.worktree.is_none()
         {
             let root = self.projects[self.selected].clone();
             let (tx, rx) = std::sync::mpsc::channel();
@@ -102,6 +109,17 @@ impl NewChatDialog {
     }
 
     pub fn handle_key(&mut self, key: KeyCode) -> DialogAction {
+        if self.choose_agent {
+            match key {
+                KeyCode::Esc => return DialogAction::Cancel,
+                KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::Up | KeyCode::Down => {
+                    self.codex = !self.codex
+                }
+                KeyCode::Enter => self.choose_agent = false,
+                _ => {}
+            }
+            return DialogAction::None;
+        }
         if self.browser.is_some() {
             return self.handle_browser_key(key);
         }
