@@ -14,24 +14,32 @@ import time
 import uuid
 
 REPO = Path(__file__).resolve().parents[1]
-BINARY = REPO / "target/debug/claude-code-tui"
+BINARY = REPO / "target/debug/vertuhai"
 
 # Tests may run inside the TUI itself, which exports this to its children.
 os.environ.pop('CCT_AGENT_ICONS', None)
 
 
 class Tui:
-    def __init__(self, env):
+    def __init__(self, env, wait_history=True, language='ru'):
         self.data = bytearray()
         self.exited = False
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(REPO)
             env = dict(env, CODEX_HOME=str(Path(env["HOME"])/".codex"),
-                       LC_ALL="C.UTF-8", LANGUAGE="en")
+                       LC_ALL="C.UTF-8", LANGUAGE="en", CCT_LANG=language)
             os.execve(BINARY, [str(BINARY)], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 150, 0, 0))
-        self.wait(lambda: "Проекты" in self.text())
+        self.wait(lambda: {"ru": "Проекты", "en": "Projects"}[language] in self.text())
+        if wait_history:
+            self.wait(self.history_loaded)
+
+    def history_loaded(self):
+        # Only the footer shows it; the last write to that row wins.
+        from screen import screen
+        return not any("История загружается" in line or "Loading the history" in line
+                       for line in screen(self))
 
     def text(self):
         return "".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", self.data.decode(errors="replace")).split())

@@ -97,7 +97,7 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
     for name in ('run.sh','install.sh','scripts/cargo-build.sh'):
         shutil.copy2(REPO/name,launcher_repo/name)
     for profile in ('debug','release'):
-        destination=launcher_repo/'target'/profile/'claude-code-tui'
+        destination=launcher_repo/'target'/profile/'vertuhai'
         destination.parent.mkdir(parents=True)
         shutil.copy2(BINARY,destination)
     real_kitty=shutil.which('kitty',path='/usr/bin:/bin')
@@ -136,22 +136,30 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
     for terminal in ('ghostty','kitty'):
         subprocess.run(['bash',str(launcher_repo/'run.sh'),'--terminal',terminal],env=env,check=True,timeout=10)
         assert_args(terminal)
-        subprocess.run(['bash',str(launcher_repo/'install.sh'),'--no-build','--terminal',terminal],env=env,check=True,timeout=10,stdout=subprocess.PIPE)
         data=root/'data'
-        assert (data/'fonts/claude-code-tui/cct-agents.ttf').read_bytes()==(REPO/'assets/cct-agents.ttf').read_bytes()
-        assert 'Icon=claude-code-tui' in (data/'applications/claude-code-tui.desktop').read_text().splitlines()
-        assert (data/'icons/hicolor/scalable/apps/claude-code-tui.svg').read_bytes()==(REPO/'assets/vertuhai-icon.svg').read_bytes()
+        old_entry=data/'applications/claude-code-tui.desktop'
+        old_entry.parent.mkdir(parents=True,exist_ok=True)
+        old_entry.write_text('[Desktop Entry]\n')
+        subprocess.run(['bash',str(launcher_repo/'install.sh'),'--no-build','--terminal',terminal],env=env,check=True,timeout=10,stdout=subprocess.PIPE)
+        assert (data/'fonts/vertuhai/cct-agents.ttf').read_bytes()==(REPO/'assets/cct-agents.ttf').read_bytes()
+        assert 'Icon=vertuhai' in (data/'applications/vertuhai.desktop').read_text().splitlines()
+        assert (data/'icons/hicolor/scalable/apps/vertuhai.svg').read_bytes()==(REPO/'assets/vertuhai-icon.svg').read_bytes()
+        subprocess.run([str(root/'home/.local/bin/vertuhai-launch')],env=env,check=True,timeout=10)
+        assert_args(terminal)
+        # The former command name still starts the application; its menu entry is gone.
+        assert (root/'home/.local/bin/claude-code-tui').resolve().name=='vertuhai'
         subprocess.run([str(root/'home/.local/bin/claude-code-tui-launch')],env=env,check=True,timeout=10)
         assert_args(terminal)
-        subprocess.run([str(root/'home/.local/bin/claude-code-tui-launch'),'--class=custom'],env=env,check=True,timeout=10)
+        assert not old_entry.exists()
+        subprocess.run([str(root/'home/.local/bin/vertuhai-launch'),'--class=custom'],env=env,check=True,timeout=10)
         assert '--class=custom' in json.loads(argv.read_text())[:-1]
         assert_args(terminal)
     subprocess.run(['bash',str(launcher_repo/'run.sh')],env=env,check=True,timeout=10)
     assert_args('kitty')
     subprocess.run(['bash',str(launcher_repo/'install.sh'),'--no-build'],env=env,check=True,timeout=10,stdout=subprocess.PIPE)
-    subprocess.run([str(root/'home/.local/bin/claude-code-tui-launch')],env=env,check=True,timeout=10)
+    subprocess.run([str(root/'home/.local/bin/vertuhai-launch')],env=env,check=True,timeout=10)
     assert_args('kitty')
     env['NO_FALLBACK']='1'
-    subprocess.run([str(root/'home/.local/bin/claude-code-tui-launch')],env=env,check=True,timeout=10)
+    subprocess.run([str(root/'home/.local/bin/vertuhai-launch')],env=env,check=True,timeout=10)
     assert_args('kitty','')
     print('PASS: run.sh and installed launcher scope Ghostty/Kitty Alt+digits overrides to the application window')

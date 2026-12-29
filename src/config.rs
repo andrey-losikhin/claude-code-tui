@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
@@ -32,6 +33,9 @@ impl Default for LayoutConfig {
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UserConfig {
+    /// `ru` or `en`; without it the system locale decides.
+    #[serde(default)]
+    pub language: Option<String>,
     #[serde(default)]
     pub orange_accent: bool,
     #[serde(default)]
@@ -67,7 +71,13 @@ pub fn load() -> (UserConfig, Option<String>) {
     let Some(path) = config_path() else {
         return (
             UserConfig::default(),
-            Some("Не задан HOME для настроек".into()),
+            Some(
+                tr!(
+                    "Не задан HOME для настроек",
+                    "HOME is not set for the settings"
+                )
+                .into(),
+            ),
         );
     };
     match fs::read(&path) {
@@ -75,23 +85,137 @@ pub fn load() -> (UserConfig, Option<String>) {
             Ok(config) => (config, None),
             Err(error) => (
                 UserConfig::default(),
-                Some(format!("Настройки повреждены: {error}")),
+                Some(trf!(
+                    "Настройки повреждены: {error}",
+                    "The settings are damaged: {error}"
+                )),
             ),
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => (UserConfig::default(), None),
         Err(error) => (
             UserConfig::default(),
-            Some(format!("Не удалось прочитать настройки: {error}")),
+            Some(trf!(
+                "Не удалось прочитать настройки: {error}",
+                "Could not read the settings: {error}"
+            )),
         ),
     }
 }
 
-pub fn save(config: &UserConfig) -> io::Result<()> {
+/// Saves what changed since `base` over the current file, so that another window keeps its
+/// own changes. Returns the merged settings.
+pub fn save(base: &UserConfig, config: &UserConfig) -> io::Result<UserConfig> {
     let path = config_path().ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "HOME/XDG_CONFIG_HOME is not set")
     })?;
-    let bytes = serde_json::to_vec_pretty(config).map_err(io::Error::other)?;
-    write_private(&path, &bytes)
+    save_to(&path, base, config)
+}
+
+fn save_to(path: &Path, base: &UserConfig, config: &UserConfig) -> io::Result<UserConfig> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // Held until the end of the function, so that two windows do not save at once.
+    let lock = open_private(&path.with_extension("lock"))?;
+    lock_file(&lock, true)?;
+    let mine = serde_json::to_value(config).map_err(io::Error::other)?;
+    let merged = match fs::read(path) {
+        Ok(bytes) => {
+            let mut theirs: Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            let base = serde_json::to_value(base).map_err(io::Error::other)?;
+            // A file of an older version lacks the newer settings: nobody removed them.
+            if let (Some(theirs), Some(base)) = (theirs.as_object_mut(), base.as_object()) {
+                for (key, value) in base {
+                    theirs.entry(key).or_insert_with(|| value.clone());
+                }
+            }
+            merge(Some(&base), Some(mine), Some(theirs)).unwrap_or_default()
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => mine,
+        Err(error) => return Err(error),
+    };
+    let result = serde_json::from_value(merged.clone()).map_err(io::Error::other)?;
+    write_private(
+        path,
+        &serde_json::to_vec_pretty(&merged).map_err(io::Error::other)?,
+    )?;
+    Ok(result)
+}
+
+/// Three-way merge: a side that did not change the value gives way to the other one.
+fn merge(base: Option<&Value>, mine: Option<Value>, theirs: Option<Value>) -> Option<Value> {
+    if mine.as_ref() == base || mine == theirs {
+        return theirs;
+    }
+    if theirs.as_ref() == base {
+        return mine;
+    }
+    match (mine, theirs) {
+        (Some(Value::Object(mut mine)), Some(Value::Object(mut theirs))) => {
+            let keys: BTreeSet<String> = mine.keys().chain(theirs.keys()).cloned().collect();
+            Some(Value::Object(
+                keys.into_iter()
+                    .filter_map(|key| {
+                        let base = base.and_then(|base| base.get(&key));
+                        let value = merge(base, mine.remove(&key), theirs.remove(&key))?;
+                        Some((key, value))
+                    })
+                    .collect(),
+            ))
+        }
+        // Every list in the settings is a set; saved workspaces are told apart by id.
+        (Some(Value::Array(mine)), Some(Value::Array(mut theirs))) => {
+            let base = base.and_then(Value::as_array).cloned().unwrap_or_default();
+            let same = |a: &Value, b: &Value| match (a.get("id"), b.get("id")) {
+                (Some(a), Some(b)) => a == b,
+                _ => a == b,
+            };
+            theirs.retain(|item| {
+                mine.iter().any(|other| same(item, other))
+                    || !base.iter().any(|other| same(item, other))
+            });
+            for item in mine {
+                if base.contains(&item) {
+                    continue;
+                }
+                match theirs.iter_mut().find(|other| same(&item, other)) {
+                    Some(other) => *other = item,
+                    None => theirs.push(item),
+                }
+            }
+            Some(Value::Array(theirs))
+        }
+        (mine, _) => mine,
+    }
+}
+
+/// Opens a file readable by its owner only, creating it if needed.
+pub(crate) fn open_private(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+}
+
+/// Locks the file until it is closed. Without `wait` a lock held elsewhere is an error.
+pub(crate) fn lock_file(file: &fs::File, wait: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let operation = libc::LOCK_EX | if wait { 0 } else { libc::LOCK_NB };
+    // SAFETY: the descriptor belongs to `file`, which outlives the call.
+    if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Lists of open chats, one file per running window.
+pub fn open_chats_dir() -> Option<PathBuf> {
+    config_path().map(|path| path.with_file_name("open-chats"))
 }
 
 /// Atomically replaces `path` with a file readable by its owner only.
@@ -146,6 +270,63 @@ mod tests {
         let restored: UserConfig =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         assert_eq!(restored.layout.sidebar_percent, 32);
+    }
+
+    #[test]
+    fn two_windows_keep_each_others_changes() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = root.join("config.json");
+        let snapshot = |id: &str, name: &str| -> crate::saved_workspaces::Snapshot {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": name, "chats": [], "active_chat": null, "visible_notes": [],
+                "layout": LayoutConfig::default(), "maximized": false, "focus": "Projects",
+                "model": null
+            }))
+            .unwrap()
+        };
+        let base = UserConfig {
+            pinned_sessions: ["old".into(), "kept".into()].into(),
+            workspaces: vec![snapshot("1", "one"), snapshot("2", "two")],
+            ..Default::default()
+        };
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&path, "{}").unwrap();
+        let base = save_to(&path, &UserConfig::default(), &base).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(saved["layout"].is_object(), "a new setting is written out");
+
+        let mut first = base.clone();
+        first.pinned_sessions.insert("first".into());
+        first.pinned_sessions.remove("old");
+        first.renamed_sessions.insert("a".into(), "A".into());
+        first.workspaces[0].name = "renamed".into();
+        first.layout.sidebar_percent = 40;
+        save_to(&path, &base, &first).unwrap();
+
+        // The second window still has the settings it started with.
+        let mut second = base.clone();
+        second.pinned_sessions.insert("second".into());
+        second.renamed_sessions.insert("b".into(), "B".into());
+        second.hidden_projects.insert("/p".into());
+        second.workspaces.remove(1);
+        second.workspaces.push(snapshot("3", "three"));
+        second.layout.chat_percent = 70;
+        let merged = save_to(&path, &base, &second).unwrap();
+
+        let ids = |items: &[&str]| items.iter().map(|id| (*id).to_owned()).collect();
+        assert_eq!(merged.pinned_sessions, ids(&["kept", "first", "second"]));
+        assert_eq!(merged.renamed_sessions.len(), 2);
+        assert!(merged.hidden_projects.contains(Path::new("/p")));
+        let names: Vec<_> = merged.workspaces.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["renamed", "three"]);
+        assert_eq!(merged.layout.sidebar_percent, 40);
+        assert_eq!(merged.layout.chat_percent, 70);
+
+        // A file broken by hand is reported, not overwritten.
+        fs::write(&path, "{").unwrap();
+        assert!(save_to(&path, &base, &second).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

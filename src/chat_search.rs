@@ -8,6 +8,8 @@ use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Row, Table, TableState, Wrap},
 };
 use std::{collections::HashMap, fs::File, io::Read, path::PathBuf};
@@ -21,6 +23,14 @@ pub struct ChatRow {
     pub note: Option<PathBuf>,
     pub hits: usize,
     pub summary: String,
+    pub places: Vec<Place>,
+}
+/// Where a hit is stored.
+#[derive(Clone)]
+pub struct Place {
+    path: PathBuf,
+    offset: u64,
+    note: bool,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Focus {
@@ -34,6 +44,14 @@ pub struct Preview {
     title: String,
     text: String,
     scroll: u16,
+    /// Set when the preview shows a hit instead of a whole note.
+    hit: Option<Hit>,
+}
+struct Hit {
+    /// Number of the hit among the hits of the chat.
+    index: usize,
+    /// Position in the text to scroll to on the next frame, in characters.
+    target: Option<usize>,
 }
 #[derive(Default)]
 pub struct State {
@@ -76,6 +94,7 @@ impl State {
                 note: notes.get(&s.id).cloned(),
                 hits: 0,
                 summary: String::new(),
+                places: Vec::new(),
             })
             .collect()
     }
@@ -95,11 +114,23 @@ impl State {
         self.table = TableState::default();
     }
     pub fn merge(&mut self, entries: Vec<Entry>, query: &str) {
-        let mut hits: HashMap<String, (usize, String)> = HashMap::new();
+        let mut hits: HashMap<String, (Vec<Place>, String)> = HashMap::new();
         for entry in entries {
-            if let Target::Search { id, text, note, .. } = entry.target {
+            if let Target::Search {
+                id,
+                text,
+                note,
+                path,
+                offset,
+                ..
+            } = entry.target
+            {
                 let hit = hits.entry(id).or_default();
-                hit.0 += 1;
+                hit.0.push(Place {
+                    path,
+                    offset,
+                    note: note.is_some(),
+                });
                 if hit.1.is_empty() {
                     let line = text
                         .lines()
@@ -108,9 +139,9 @@ impl State {
                     hit.1 = format!(
                         "{} · {}",
                         if note.is_some() {
-                            "Заметка"
+                            tr!("Заметка", "Note")
                         } else {
-                            "Сообщение"
+                            tr!("Сообщение", "Message")
                         },
                         clean(line, 180)
                     );
@@ -127,8 +158,9 @@ impl State {
                     return None;
                 }
                 let mut row = row.clone();
-                if let Some((count, summary)) = hit {
-                    row.hits = *count;
+                if let Some((places, summary)) = hit {
+                    row.hits = places.len();
+                    row.places = places.clone();
                     row.summary = summary.clone();
                 }
                 Some(row)
@@ -162,17 +194,62 @@ impl State {
                 .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
                 .collect();
             if limited {
-                text.push_str("\n\n… Показаны первые 256 KiB заметки");
+                text.push_str(tr!(
+                    "\n\n… Показаны первые 256 KiB заметки",
+                    "\n\n… Only the first 256 KiB of the note are shown"
+                ));
             }
             Ok::<_, std::io::Error>(text)
         })()
-        .unwrap_or_else(|e| format!("Не удалось прочитать заметку: {e}"));
+        .unwrap_or_else(|e| {
+            trf!(
+                "Не удалось прочитать заметку: {e}",
+                "Could not read the note: {e}"
+            )
+        });
         self.preview = Some(Preview {
             title: row.title.clone(),
             text,
             scroll: 0,
+            hit: None,
         });
         self.focus = Focus::Preview;
+    }
+    /// Shows a hit of the chat with the messages around it.
+    fn preview_hit(&mut self, selected: usize, index: usize, query: &str) -> bool {
+        let Some((row, place)) = self
+            .rows
+            .get(selected)
+            .and_then(|row| Some((row, row.places.get(index)?)))
+        else {
+            return false;
+        };
+        let context = crate::search::context(&place.path, place.offset, place.note, query)
+            .unwrap_or_else(|error| crate::search::Context {
+                text: trf!(
+                    "Не удалось прочитать совпадение: {error}",
+                    "Could not read the match: {error}"
+                ),
+                hit: 0,
+            });
+        self.preview = Some(Preview {
+            title: row.title.clone(),
+            text: context.text,
+            scroll: 0,
+            hit: Some(Hit {
+                index,
+                target: Some(context.hit),
+            }),
+        });
+        true
+    }
+    /// Keeps an open preview of hits on the selected row.
+    fn follow(&mut self, selected: usize, query: &str) {
+        if self.preview.as_ref().is_some_and(|p| p.hit.is_some())
+            && !self.preview_hit(selected, 0, query)
+        {
+            self.preview = None;
+        }
     }
 }
 pub fn publish(popup: &mut Popup) {
@@ -191,6 +268,11 @@ pub fn publish(popup: &mut Popup) {
 pub fn key(popup: &mut Popup, key: KeyCode) -> Option<Target> {
     let mut state = popup.search.take()?;
     let count = state.rows.len();
+    // Letters type the query everywhere except the preview.
+    let key = match state.focus {
+        Focus::Preview => crate::commands::vim_arrow(key).unwrap_or(key),
+        _ => key,
+    };
     let action = match key {
         KeyCode::Enter => popup.entries.get(popup.selected).map(|e| e.target.clone()),
         KeyCode::Tab | KeyCode::BackTab => {
@@ -213,9 +295,35 @@ pub fn key(popup: &mut Popup, key: KeyCode) -> Option<Target> {
                 .get(popup.selected)
                 .is_some_and(|row| row.note.is_none())
             {
-                popup.hint = "У этого чата нет заметки".into();
+                popup.hint = tr!("У этого чата нет заметки", "This chat has no note").into();
             }
             state.preview_note(popup.selected);
+            None
+        }
+        KeyCode::Left | KeyCode::Right
+            if matches!(state.focus, Focus::Results | Focus::Preview) =>
+        {
+            let shown = state
+                .preview
+                .as_ref()
+                .and_then(|preview| preview.hit.as_ref())
+                .map(|hit| hit.index);
+            let index = match (shown, key) {
+                (None, KeyCode::Right) => Some(0),
+                (Some(index), KeyCode::Right) => Some(index + 1),
+                (Some(index), _) => index.checked_sub(1),
+                (None, _) => None,
+            };
+            if let Some(index) = index {
+                let opened = state.preview_hit(popup.selected, index, &popup.query);
+                if !opened && shown.is_none() {
+                    popup.hint = tr!(
+                        "Нет совпадений в тексте: включите галку и введите запрос",
+                        "No matches in the text: tick the box and type a query"
+                    )
+                    .into();
+                }
+            }
             None
         }
         KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
@@ -241,6 +349,7 @@ pub fn key(popup: &mut Popup, key: KeyCode) -> Option<Target> {
                 .selected
                 .saturating_add(if key == KeyCode::PageDown { 10 } else { 1 })
                 .min(count.saturating_sub(1));
+            state.follow(popup.selected, &popup.query);
             None
         }
         KeyCode::Up | KeyCode::PageUp => {
@@ -249,6 +358,7 @@ pub fn key(popup: &mut Popup, key: KeyCode) -> Option<Target> {
                 popup
                     .selected
                     .saturating_sub(if key == KeyCode::PageUp { 10 } else { 1 });
+            state.follow(popup.selected, &popup.query);
             None
         }
         KeyCode::Backspace if state.focus != Focus::Preview => {
@@ -270,6 +380,19 @@ pub fn key(popup: &mut Popup, key: KeyCode) -> Option<Target> {
     popup.search = Some(state);
     action
 }
+/// Ctrl+h/j/k/l is an arrow in search. In the query Ctrl+H stays free: some terminals
+/// send it for Backspace.
+pub fn control_key(popup: &mut Popup, code: KeyCode) -> Option<Target> {
+    let arrow = crate::commands::vim_arrow(code)?;
+    let browsing = popup
+        .search
+        .as_ref()
+        .is_some_and(|state| matches!(state.focus, Focus::Results | Focus::Preview));
+    if browsing || matches!(arrow, KeyCode::Up | KeyCode::Down) {
+        return key(popup, arrow);
+    }
+    None
+}
 pub fn mouse(popup: &mut Popup, boxes: HitBoxes, mouse: MouseEvent) -> Option<Target> {
     let point = (mouse.column, mouse.row).into();
     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
@@ -289,6 +412,7 @@ pub fn mouse(popup: &mut Popup, boxes: HitBoxes, mouse: MouseEvent) -> Option<Ta
                 popup.selected = index;
                 if let Some(state) = &mut popup.search {
                     state.focus = Focus::Results;
+                    state.follow(index, &popup.query);
                 }
                 return None;
             }
@@ -320,18 +444,78 @@ pub fn mouse(popup: &mut Popup, boxes: HitBoxes, mouse: MouseEvent) -> Option<Ta
     }
     None
 }
+/// Wraps the text by cells and marks every match. Also returns the row of the position.
+fn marked_rows(text: &str, query: &str, width: usize, at: usize) -> (Vec<Line<'static>>, usize) {
+    let text: Vec<char> = text.chars().collect();
+    let query: Vec<char> = query.to_lowercase().chars().collect();
+    let mut marked = vec![false; text.len()];
+    let mut index = 0;
+    while index < text.len() {
+        let size = crate::search::matches_at(&text, index, &query).unwrap_or(0);
+        marked[index..index + size].fill(true);
+        index += size.max(1);
+    }
+    let line = |from: usize, to: usize| {
+        let mut spans: Vec<Span> = Vec::new();
+        let mut start = from;
+        for end in from + 1..=to {
+            if end == to || marked[end] != marked[start] {
+                let part: String = text[start..end].iter().collect();
+                spans.push(if marked[start] {
+                    Span::styled(part, Style::default().add_modifier(Modifier::REVERSED))
+                } else {
+                    Span::raw(part)
+                });
+                start = end;
+            }
+        }
+        Line::from(spans)
+    };
+    let (mut rows, mut row_of_hit) = (Vec::new(), 0);
+    let (mut start, mut space, mut used) = (0, None, 0);
+    let mut index = 0;
+    while index <= text.len() {
+        if index == at {
+            row_of_hit = rows.len();
+        }
+        let Some(c) = text.get(index).filter(|c| **c != '\n') else {
+            rows.push(line(start, index));
+            index += 1;
+            (start, space, used) = (index, None, 0);
+            continue;
+        };
+        let cells = Span::raw(c.to_string()).width();
+        if used + cells > width && index > start {
+            // Break after the last space, or inside a word longer than the row.
+            let end = space.map_or(index, |space| space + 1);
+            rows.push(line(start, end));
+            (start, space, used, index) = (end, None, 0, end);
+            continue;
+        }
+        if *c == ' ' {
+            space = Some(index);
+        }
+        used += cells;
+        index += 1;
+    }
+    (rows, row_of_hit)
+}
+
 pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) -> HitBoxes {
     frame.render_widget(Clear, area);
     if area.width < 24 || area.height < 9 {
         frame.render_widget(
-            Paragraph::new("Поиск: увеличьте окно терминала · Esc закрыть")
-                .wrap(Wrap { trim: false }),
+            Paragraph::new(tr!(
+                "Поиск: увеличьте окно терминала · Esc закрыть",
+                "Search: enlarge the terminal window · Esc close"
+            ))
+            .wrap(Wrap { trim: false }),
             area,
         );
         return HitBoxes::default();
     }
     let outer = Block::bordered()
-        .title("Поиск чатов")
+        .title(tr!("Поиск чатов", "Chat search"))
         .border_style(theme.focused_border(true));
     let inner = outer.inner(area);
     frame.render_widget(outer, area);
@@ -355,9 +539,9 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
             .map(|(_, slug)| format!("[{slug}] "))
             .unwrap_or_default(),
         if state.all {
-            "Запрос"
+            tr!("Запрос", "Query")
         } else {
-            "Название"
+            tr!("Название", "Title")
         },
         clean(&popup.query, 1000)
     );
@@ -373,8 +557,9 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
             .style(query_style),
         parts[0],
     );
-    let scope = format!(
+    let scope = trf!(
         "[{}] По всему содержимому · сообщения и заметки",
+        "[{}] Full content · messages and notes",
         if state.all { "✓" } else { " " }
     );
     frame.render_widget(
@@ -398,11 +583,17 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     let wide = table_area.width >= 75;
     let medium = table_area.width >= 40;
     let headers: Vec<&str> = if wide {
-        vec!["Проект", "Чат", "Совп.", "✎", "Где найдено"]
+        vec![
+            tr!("Проект", "Project"),
+            tr!("Чат", "Chat"),
+            tr!("Совп.", "Hits"),
+            "✎",
+            tr!("Где найдено", "Found in"),
+        ]
     } else if medium {
-        vec!["Проект", "Чат", "✎"]
+        vec![tr!("Проект", "Project"), tr!("Чат", "Chat"), "✎"]
     } else {
-        vec!["Чат", "✎"]
+        vec![tr!("Чат", "Chat"), "✎"]
     };
     let widths: Vec<Constraint> = if wide {
         vec![
@@ -435,7 +626,9 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
                 if r.hits == 0 {
                     "—".into()
                 } else {
-                    r.hits.to_string()
+                    // The search stops counting a chat at the limit.
+                    let more = r.hits >= crate::search::MAX_HITS;
+                    format!("{}{}", r.hits, if more { "+" } else { "" })
                 },
                 note,
                 r.summary.clone(),
@@ -457,10 +650,10 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     frame.render_stateful_widget(table, table_area, &mut state.table);
     if state.rows.is_empty() {
         frame.render_widget(
-            Paragraph::new(if popup.hint.starts_with("Поиск…") {
-                "Поиск…"
+            Paragraph::new(if popup.hint.starts_with(tr!("Поиск…", "Searching…")) {
+                tr!("Поиск…", "Searching…")
             } else {
-                "Чаты не найдены"
+                tr!("Чаты не найдены", "No chats found")
             }),
             Rect {
                 y: table_area.y.saturating_add(1),
@@ -473,34 +666,59 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     if let Some(preview) = &mut state.preview
         && let Some(area) = preview_area
     {
+        let title = clean(&preview.title, 80);
         let block = Block::bordered()
-            .title(format!(
-                "✎ {} · сохранённая заметка",
-                clean(&preview.title, 80)
-            ))
+            .title(match &preview.hit {
+                Some(hit) => trf!(
+                    "{title} · совпадение {} из {} · ←/→",
+                    "{title} · match {} of {} · ←/→",
+                    hit.index + 1,
+                    state
+                        .rows
+                        .get(popup.selected)
+                        .map_or(0, |row| row.places.len())
+                ),
+                None => trf!("✎ {title} · сохранённая заметка", "✎ {title} · saved note"),
+            })
             .border_style(theme.focused_border(state.focus == Focus::Preview));
         let width = usize::from(block.inner(area).width.max(1));
-        let lines: usize = preview
-            .text
-            .lines()
-            .map(|l| l.chars().count().max(1).div_ceil(width))
-            .sum();
-        preview.scroll = preview.scroll.min(
-            lines
-                .saturating_sub(usize::from(block.inner(area).height))
-                .min(usize::from(u16::MAX)) as u16,
+        let height = usize::from(block.inner(area).height);
+        let marked = preview.hit.as_mut().map(|hit| {
+            let target = hit.target.take();
+            let (rows, row) = marked_rows(
+                &preview.text,
+                popup.query.trim(),
+                width,
+                target.unwrap_or(usize::MAX),
+            );
+            if target.is_some() {
+                preview.scroll = row.saturating_sub(height / 3).min(usize::from(u16::MAX)) as u16;
+            }
+            rows
+        });
+        let lines: usize = marked.as_ref().map_or_else(
+            || {
+                preview
+                    .text
+                    .lines()
+                    .map(|l| l.chars().count().max(1).div_ceil(width))
+                    .sum()
+            },
+            Vec::len,
         );
-        frame.render_widget(
-            Paragraph::new(preview.text.as_str())
-                .wrap(Wrap { trim: false })
-                .scroll((preview.scroll, 0))
-                .block(block),
-            area,
-        );
+        preview.scroll = preview
+            .scroll
+            .min(lines.saturating_sub(height).min(usize::from(u16::MAX)) as u16);
+        let paragraph = match marked {
+            Some(rows) => Paragraph::new(rows),
+            None => Paragraph::new(preview.text.as_str()).wrap(Wrap { trim: false }),
+        };
+        frame.render_widget(paragraph.scroll((preview.scroll, 0)).block(block), area);
     }
     frame.render_widget(
-        Paragraph::new(format!(
+        Paragraph::new(trf!(
             "{} чатов · {}фокус: {} · {}",
+            "Chats: {} · {}focus: {} · {}",
             state.rows.len(),
             state
                 .rows
@@ -509,10 +727,10 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
                 .map(|slug| format!("{slug} · "))
                 .unwrap_or_default(),
             match state.focus {
-                Focus::Query => "запрос",
-                Focus::Scope => "галка",
-                Focus::Results => "таблица",
-                Focus::Preview => "заметка",
+                Focus::Query => tr!("запрос", "query"),
+                Focus::Scope => tr!("галка", "checkbox"),
+                Focus::Results => tr!("таблица", "results"),
+                Focus::Preview => tr!("просмотр", "preview"),
             },
             popup.hint
         )),
@@ -520,7 +738,7 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     );
     frame.render_widget(
         Paragraph::new(
-            "Enter диалог · Т/N заметка · Esc назад\nTab фокус · Space галка · Alt+Space z-flow",
+            tr!("Enter диалог · → совпадения · Т/N заметка · Esc назад\nTab фокус · Space галка · Alt+Space z-flow", "Enter dialogue · → matches · N note · Esc back\nTab focus · Space checkbox · Alt+Space z-flow"),
         ),
         parts[4],
     );
@@ -538,6 +756,18 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
 }
 
 #[test]
+fn marked_rows_wrap_exactly_and_find_the_hit() {
+    let text = "один два три\n\nдлинноеслово два";
+    let at = text.chars().count() - 3;
+    let (rows, hit) = marked_rows(text, "ДВА", 9, at);
+    let plain: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+    assert_eq!(plain, ["один два ", "три", "", "длинноесл", "ово два"]);
+    assert_eq!(hit, 4);
+    assert_eq!(rows[4].spans.len(), 2);
+    assert!(rows.iter().all(|row| row.width() <= 9));
+}
+
+#[test]
 fn flow_group_is_project_local() {
     let mut state = State {
         group: Some(("/one".into(), "task".into())),
@@ -552,6 +782,7 @@ fn flow_group_is_project_local() {
                 note: None,
                 hits: 0,
                 summary: String::new(),
+                places: Vec::new(),
             })
             .collect(),
         ..State::default()
@@ -561,4 +792,30 @@ fn flow_group_is_project_local() {
         state.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         ["0", "2"]
     );
+}
+
+#[test]
+fn control_letters_move_and_plain_letters_type() {
+    let mut popup = Popup::new(crate::workspace::Kind::Search, Vec::new());
+    let focus = |popup: &Popup| popup.search.as_ref().unwrap().focus;
+    popup.key(KeyCode::Char('j'));
+    assert_eq!(popup.query, "j");
+    // Ctrl+H in the query is not an arrow.
+    control_key(&mut popup, KeyCode::Char('h'));
+    assert!(focus(&popup) == Focus::Query);
+    control_key(&mut popup, KeyCode::Char('о'));
+    assert!(focus(&popup) == Focus::Results);
+    popup.search.as_mut().unwrap().preview = Some(Preview {
+        title: String::new(),
+        text: String::new(),
+        scroll: 0,
+        hit: None,
+    });
+    popup.search.as_mut().unwrap().focus = Focus::Preview;
+    popup.key(KeyCode::Char('j'));
+    popup.key(KeyCode::Char('j'));
+    popup.key(KeyCode::Char('л'));
+    let state = popup.search.as_ref().unwrap();
+    assert_eq!(state.preview.as_ref().unwrap().scroll, 1);
+    assert_eq!(popup.query, "j");
 }

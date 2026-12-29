@@ -7,6 +7,10 @@ use crate::config::{self, UserConfig};
 use crate::new_chat::{DialogAction, NewChatDialog};
 use crate::sessions::{self, Session};
 
+fn history_loading_text() -> &'static str {
+    tr!("История загружается…", "Loading the history…")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarRow {
     Project(PathBuf),
@@ -14,6 +18,18 @@ pub enum SidebarRow {
     Flow(PathBuf, String, usize),
     ShowMore(PathBuf),
     ShowLess(PathBuf),
+}
+
+impl SidebarRow {
+    // A task folder stays the same row when the number of its chats changes.
+    fn same_row(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Flow(path, slug, _), Self::Flow(other_path, other_slug, _)) => {
+                path == other_path && slug == other_slug
+            }
+            _ => self == other,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -78,9 +94,14 @@ pub struct App {
     pub reviews: HashMap<(PathBuf, String), u32>,
     shown_chats: HashMap<PathBuf, usize>,
     config: UserConfig,
+    /// The settings as last read or written: what differs from them was changed here.
+    saved_config: UserConfig,
+    last_hidden: Option<PathBuf>,
     rename_session_id: Option<String>,
     config_writable: bool,
     history_scanner: sessions::HistoryScanner,
+    /// The first scan is still running, so saved chats are not known yet.
+    pub history_loading: bool,
     history: Result<sessions::ScanResult, String>,
 }
 
@@ -265,11 +286,26 @@ impl App {
         self.config.orange_accent = !self.config.orange_accent;
         if self.save_config() {
             self.status = if self.config.orange_accent {
-                "Акцент: оранжевый Claude / мятный Codex · Alt+Y"
+                tr!(
+                    "Акцент: оранжевый Claude / мятный Codex · Alt+Y",
+                    "Accent: orange for Claude / mint for Codex · Alt+Y"
+                )
             } else {
-                "Акцент: палитра терминала · Alt+Y"
+                tr!(
+                    "Акцент: палитра терминала · Alt+Y",
+                    "Accent: terminal palette · Alt+Y"
+                )
             }
             .into();
+        }
+    }
+
+    pub fn toggle_language(&mut self) {
+        let english = !crate::i18n::english();
+        crate::i18n::set_english(english);
+        self.config.language = Some(if english { "en" } else { "ru" }.to_owned());
+        if self.save_config() {
+            self.status = tr!("Язык интерфейса: русский", "Interface language: English").into();
         }
     }
 
@@ -295,14 +331,14 @@ impl App {
         self.status = format!(
             "{}: {}",
             if desktop {
-                "Desktop уведомления"
+                tr!("Desktop уведомления", "Desktop notifications")
             } else {
-                "Звук уведомлений"
+                tr!("Звук уведомлений", "Notification sound")
             },
             if *value {
-                "включены"
+                tr!("включены", "on")
             } else {
-                "выключены"
+                tr!("выключены", "off")
             }
         );
         self.save_config();
@@ -317,22 +353,19 @@ impl App {
     pub fn load() -> Self {
         let (config, config_error) = config::load();
         let config_writable = config_error.is_none();
-        let mut history_scanner = sessions::HistoryScanner::new();
-        let history = match sessions::default_history_path() {
-            Some(root) => history_scanner
-                .initial_scan(
-                    root,
-                    config.session_projects.clone(),
-                    config.session_flows.clone(),
-                )
-                .map_err(|error| format!("Не удалось прочитать историю: {error}")),
-            None => Err("Переменная HOME не задана".to_owned()),
-        };
-        let mut app = Self::with_config(config, config_writable, history_scanner, history);
+        let mut app = Self::with_config(
+            config,
+            config_writable,
+            sessions::HistoryScanner::new(),
+            Ok(Default::default()),
+        );
         app.reload_sessions();
+        if app.history.is_ok() {
+            app.history_loading = true;
+            app.status = history_loading_text().to_owned();
+        }
         if config::usage_enabled() {
             app.activity.load_limits(config::limits_path());
-            app.refresh_codex_limits();
         }
         if let Some(error) = config_error {
             app.status.push_str(" · ");
@@ -382,10 +415,13 @@ impl App {
             armed: None,
             reviews: HashMap::new(),
             shown_chats: HashMap::new(),
+            saved_config: config.clone(),
+            last_hidden: None,
             config,
             rename_session_id: None,
             config_writable,
             history_scanner,
+            history_loading: false,
             history,
         }
     }
@@ -428,13 +464,15 @@ impl App {
         &mut self,
         processes: &mut crate::pty::PtyManager,
         mut rebind: impl FnMut(&str, &str),
-    ) -> bool {
-        if self.input_active() {
-            return false;
+    ) -> Option<bool> {
+        if self.input_active() && !self.history_loading {
+            return None;
         }
         if let Some(result) = self.history_scanner.take_result() {
+            let mut changed = false;
             if let Ok(scan) = &result {
                 processes.bind_codex(&scan.sessions, |old, new| {
+                    changed = true;
                     rebind(old, new);
                     for snapshot in &mut self.config.workspaces {
                         snapshot.bind_codex(old, new);
@@ -445,13 +483,45 @@ impl App {
                     rebind_chat(&mut self.config, self.popup.as_mut(), old, new);
                 });
             }
-            self.history = result.map_err(|error| format!("Не удалось прочитать историю: {error}"));
+            let history = result.map_err(|error| {
+                trf!(
+                    "Не удалось прочитать историю: {error}",
+                    "Could not read the history: {error}"
+                )
+            });
+            changed |= history != self.history;
+            self.history = history;
             self.refresh_codex_limits();
-            let preserve_status = self.status != "0 чатов";
-            self.reload_with_open_sessions(&processes.open_sessions(), preserve_status, false);
-            return true;
+            if std::mem::take(&mut self.history_loading) {
+                self.finish_loading(&processes.open_sessions());
+                return Some(true);
+            }
+            if changed {
+                let preserve_status = self.status != tr!("0 чатов", "Chats: 0");
+                self.reload_with_open_sessions(&processes.open_sessions(), preserve_status, false);
+            }
+            return Some(changed);
         }
-        false
+        None
+    }
+
+    fn finish_loading(&mut self, open: &[crate::pty::OpenSession]) {
+        // A configuration warning may follow the loading text.
+        let warning = self
+            .status
+            .strip_prefix(history_loading_text())
+            .map(str::to_owned);
+        // The first row was selected in an incomplete list, not by the user.
+        if self.selected_row == Some(0) && self.selected_session.is_none() {
+            self.selected_row = None;
+        }
+        self.reload_with_open_sessions(open, warning.is_none(), false);
+        if let Some(warning) = warning {
+            self.status.push_str(&warning);
+        }
+        if let Some(dialog) = &mut self.new_chat_dialog {
+            dialog.add_projects(self.sessions.iter().map(|s| s.project_path.as_path()));
+        }
     }
 
     // Taken from every rollout: the newest file may be an old chat with an expired window.
@@ -527,20 +597,24 @@ impl App {
                     self.config.session_flows.clone(),
                 );
             } else {
-                self.history = Err("Переменная HOME не задана".to_owned());
+                self.history = Err(tr!("Переменная HOME не задана", "HOME is not set").to_owned());
             }
         }
         let (mut sessions, status) = match &self.history {
             Ok(result) => {
-                let mut status = format!("{} чатов", result.sessions.len());
+                let mut status = trf!("{} чатов", "Chats: {}", result.sessions.len());
                 if result.unreadable_files > 0 {
-                    status.push_str(&format!(" · пропущено файлов: {}", result.unreadable_files));
+                    status.push_str(&trf!(
+                        " · пропущено файлов: {}",
+                        " · files skipped: {}",
+                        result.unreadable_files
+                    ));
                 }
                 (result.sessions.clone(), status)
             }
             Err(error) => (Vec::new(), error.clone()),
         };
-        if preserve_status && status.starts_with("Не удалось") {
+        if preserve_status && status.starts_with(tr!("Не удалось", "Could not")) {
             self.status = status;
             return;
         }
@@ -636,7 +710,7 @@ impl App {
             self.selected_row = self
                 .rows
                 .iter()
-                .position(|item| item == &row)
+                .position(|item| item.same_row(&row))
                 .or(self.selected_row);
         }
     }
@@ -714,9 +788,9 @@ impl App {
             return None;
         }
 
-        match key {
+        match crate::commands::vim_arrow(key).unwrap_or(key) {
             KeyCode::Char(character) if Self::shortcut_character(character) == 'q' => {
-                self.status = "Выход: Alt+Q".into();
+                self.status = tr!("Выход: Alt+Q", "Exit: Alt+Q").into();
             }
             KeyCode::Char('?') => self.open_help(),
             KeyCode::Char('/') => self.searching = true,
@@ -727,7 +801,8 @@ impl App {
                 self.search_query.clear();
                 self.refresh_rows();
             }
-            KeyCode::Up | KeyCode::Down => self.move_selection(key == KeyCode::Down),
+            KeyCode::Up => self.move_selection(false),
+            KeyCode::Down => self.move_selection(true),
             KeyCode::Left => self.set_selected_project_collapsed(true),
             KeyCode::Right => self.set_selected_project_collapsed(false),
             KeyCode::Enter => return self.activate_selected_row(),
@@ -739,6 +814,18 @@ impl App {
             }
             KeyCode::Char(character) if Self::shortcut_character(character) == 'x' => {
                 self.hide_selected_project()
+            }
+            KeyCode::Char(character) if Self::shortcut_character(character) == 'u' => {
+                match self.last_hidden.clone() {
+                    Some(path) => self.show_project(path),
+                    None => {
+                        self.status = tr!(
+                            "Скрытые проекты: Alt+K, «скрытые»",
+                            "Hidden projects: Alt+K, \"hidden\""
+                        )
+                        .into()
+                    }
+                }
             }
             KeyCode::Char(character) if Self::shortcut_character(character) == 'm' => {
                 self.selecting_model = true;
@@ -951,7 +1038,7 @@ impl App {
         }
 
         self.selected_row = previous_selection
-            .and_then(|previous| self.rows.iter().position(|row| row == &previous))
+            .and_then(|previous| self.rows.iter().position(|row| row.same_row(&previous)))
             .or_else(|| {
                 self.rows.iter().position(|row| {
                     matches!(row, SidebarRow::Session(index) if Some(*index) == self.selected_session)
@@ -1160,7 +1247,8 @@ impl App {
             None => self.selected_session,
         };
         let Some(index) = selected_index else {
-            self.status = "Выберите чат для переименования".to_owned();
+            self.status =
+                tr!("Выберите чат для переименования", "Select a chat to rename").to_owned();
             return;
         };
         let Some(session) = self.sessions.get(index) else {
@@ -1198,7 +1286,11 @@ impl App {
         let title = self.input_buffer.trim().to_owned();
         if title.is_empty() {
             self.rename_session_id = Some(id);
-            self.status = "Название чата не может быть пустым".to_owned();
+            self.status = tr!(
+                "Название чата не может быть пустым",
+                "A chat name cannot be empty"
+            )
+            .to_owned();
             return;
         }
         self.config.renamed_sessions.insert(id, title);
@@ -1244,7 +1336,7 @@ impl App {
             .and_then(|index| self.sessions.get(index))
             .map(|session| session.id.clone())
         else {
-            self.status = "Выберите чат для закрепления".to_owned();
+            self.status = tr!("Выберите чат для закрепления", "Select a chat to pin").to_owned();
             return;
         };
         if !self.config.pinned_sessions.remove(&id) {
@@ -1280,7 +1372,41 @@ impl App {
             self.selected_session = None;
         }
         self.refresh_rows();
-        self.status = format!("Проект скрыт: {}", path.display());
+        self.status = trf!(
+            "Проект скрыт: {} · U/Г вернуть",
+            "Project hidden: {} · U to restore",
+            path.display()
+        );
+        self.last_hidden = Some(path);
+    }
+
+    pub fn hidden_projects(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = self.config.hidden_projects.iter().cloned().collect();
+        paths.sort();
+        paths
+    }
+
+    pub fn show_project(&mut self, path: PathBuf) {
+        let previous = self.config.clone();
+        self.config.hidden_projects.remove(&path);
+        // Hiding also removed it from the added projects, and it may have no chats.
+        self.config.projects.insert(path.clone());
+        if !self.save_config() {
+            self.config = previous;
+            return;
+        }
+        self.last_hidden.take_if(|hidden| *hidden == path);
+        self.refresh_rows();
+        self.selected_row = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, SidebarRow::Project(row_path) if *row_path == path))
+            .or(self.selected_row);
+        self.status = trf!(
+            "Проект возвращён: {}",
+            "Project restored: {}",
+            path.display()
+        );
     }
 
     pub fn title_for_id(&self, id: &str) -> Option<&str> {
@@ -1320,13 +1446,32 @@ impl App {
 
     fn save_config(&mut self) -> bool {
         if !self.config_writable {
-            self.status = "Настройки не сохранены: конфиг повреждён или недоступен".to_owned();
+            self.status = tr!(
+                "Настройки не сохранены: конфиг повреждён или недоступен",
+                "Settings not saved: the config is damaged or unavailable"
+            )
+            .to_owned();
             return false;
         }
-        match config::save(&self.config) {
-            Ok(()) => true,
+        match config::save(&self.saved_config, &self.config) {
+            Ok(merged) => {
+                // Take over the lists changed by another window, but not its layout,
+                // models and switches: those must not jump in this one.
+                self.config.workspaces = merged.workspaces;
+                self.config.projects = merged.projects;
+                self.config.session_projects = merged.session_projects;
+                self.config.hidden_projects = merged.hidden_projects;
+                self.config.pinned_sessions = merged.pinned_sessions;
+                self.config.renamed_sessions = merged.renamed_sessions;
+                self.config.session_flows = merged.session_flows;
+                self.saved_config = self.config.clone();
+                true
+            }
             Err(error) => {
-                self.status = format!("Не удалось сохранить настройки: {error}");
+                self.status = trf!(
+                    "Не удалось сохранить настройки: {error}",
+                    "Could not save the settings: {error}"
+                );
                 false
             }
         }
@@ -1361,6 +1506,91 @@ mod tests {
 
     fn jsonl(rows: &[Value]) -> String {
         rows.iter().map(|row| format!("{row}\n")).collect()
+    }
+
+    #[test]
+    fn open_chats_are_grouped_by_project_and_task() {
+        use crate::open_chats::{Row, order, rows};
+        let open = |id: &str, project: &str| crate::pty::OpenSession {
+            id: id.into(),
+            title: id.into(),
+            project_path: project.into(),
+            active: id == "a",
+            running: true,
+        };
+        let mut app = App::with_config(
+            UserConfig::default(),
+            false,
+            sessions::HistoryScanner::new(),
+            Ok(Default::default()),
+        );
+        app.sessions = [("a", None), ("b", None), ("c", Some("demo")), ("d", None)]
+            .map(|(id, flow)| chat(id, flow))
+            .into();
+        let mut chats = vec![
+            open("a", "/x/api"),
+            open("b", "/y/api"),
+            open("c", "/x/api"),
+            open("d", "/x/api"),
+        ];
+        let ids = order(&app, &chats);
+        assert_eq!(ids, ["c", "a", "d", "b"]);
+        chats.sort_by_key(|chat| ids.iter().position(|id| *id == chat.id));
+        assert_eq!(order(&app, &chats), ids);
+        // The active chat is on screen, so only the others wait.
+        app.activity.unread.extend(["a".into(), "c".into()]);
+        let project = |name: &str, chats, waiting| Row::Project {
+            name: name.into(),
+            chats,
+            waiting,
+        };
+        assert_eq!(
+            rows(&app, &chats),
+            [
+                project("api (x)", 3, 1),
+                Row::Task(Some("demo".into())),
+                Row::Chat(0, true),
+                Row::Task(None),
+                Row::Chat(1, true),
+                Row::Chat(2, true),
+                project("api (y)", 1, 0),
+                Row::Chat(3, false),
+            ]
+        );
+        assert_eq!(rows(&app, &chats[3..]), [Row::Chat(0, false)]);
+        assert!(rows(&app, &[]).is_empty());
+    }
+
+    #[test]
+    fn task_folder_stays_selected_when_it_gets_another_chat() {
+        let mut app = App::with_config(
+            UserConfig::default(),
+            false,
+            sessions::HistoryScanner::new(),
+            Ok(sessions::ScanResult {
+                sessions: vec![chat("a", Some("demo"))],
+                ..Default::default()
+            }),
+        );
+        app.reload_with_open_sessions(&[], true, false);
+        let folder = |app: &App| {
+            app.rows
+                .iter()
+                .position(|row| matches!(row, SidebarRow::Flow(..)))
+        };
+        app.selected_row = folder(&app);
+        assert!(app.selected_row.is_some());
+        app.history
+            .as_mut()
+            .unwrap()
+            .sessions
+            .push(chat("b", Some("demo")));
+        app.reload_with_open_sessions(&[], true, false);
+        assert!(matches!(
+            app.rows[app.selected_row.unwrap()],
+            SidebarRow::Flow(_, _, 2)
+        ));
+        assert_eq!(app.selected_row, folder(&app));
     }
 
     #[test]

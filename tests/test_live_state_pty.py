@@ -158,7 +158,10 @@ while True:
         tui.send(b'\x03')
         tui.wait(lambda: labels(tui,'CLI_NATIVE1111')==(True,False,False))
         assert alive(records(launches)[1]['pid'])
-        tui.send(b'\x1bq'); tui.finish()
+        # The other chat is still working, so the exit asks first.
+        tui.send(b'\x1bq')
+        tui.wait(lambda: 'Чатыещёработают' in tui.text())
+        tui.send(b'\r'); tui.finish()
         print('PASS: new chat before history, rename in all panels/open-session rename, live history with override, switch/close/resume/native exit, other process survives')
     finally: tui.cleanup()
 

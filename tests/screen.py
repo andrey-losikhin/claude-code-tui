@@ -1,4 +1,5 @@
 
+import re
 import unicodedata
 
 def screen(tui):

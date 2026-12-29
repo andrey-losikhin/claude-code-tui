@@ -92,6 +92,18 @@ impl NewChatDialog {
         }
     }
 
+    /// Projects found after the dialog was opened; the selected row stays the same.
+    pub fn add_projects<'a>(&mut self, projects: impl Iterator<Item = &'a Path>) {
+        let known: BTreeSet<_> = self.projects.iter().cloned().collect();
+        let added: BTreeSet<_> = projects.map(normalize).collect();
+        let count = self.projects.len();
+        self.projects.extend(added.difference(&known).cloned());
+        // The row after the projects opens the directory browser.
+        if count > 0 && self.selected == count {
+            self.selected = self.projects.len();
+        }
+    }
+
     pub fn start_worktree(&mut self) {
         if !self.choose_agent
             && self.browser.is_none()
@@ -101,7 +113,13 @@ impl NewChatDialog {
             let root = self.projects[self.selected].clone();
             let (tx, rx) = std::sync::mpsc::channel();
             self.worktree = Some(rx);
-            self.error = Some("Создание worktree… Esc — оставить Git в фоне".into());
+            self.error = Some(
+                tr!(
+                    "Создание worktree… Esc — оставить Git в фоне",
+                    "Creating the worktree… Esc leaves Git in the background"
+                )
+                .into(),
+            );
             std::thread::spawn(move || {
                 let _ = tx.send(create_worktree(&root));
             });
@@ -109,6 +127,8 @@ impl NewChatDialog {
     }
 
     pub fn handle_key(&mut self, key: KeyCode) -> DialogAction {
+        // Nothing is typed in this window, so letters are free for navigation.
+        let key = crate::commands::vim_arrow(key).unwrap_or(key);
         if self.choose_agent {
             match key {
                 KeyCode::Esc => return DialogAction::Cancel,
@@ -202,8 +222,9 @@ impl NewChatDialog {
                 self.error = None;
             }
             Err(error) => {
-                self.error = Some(format!(
+                self.error = Some(trf!(
                     "Не удалось открыть {}: {error}",
+                    "Could not open {}: {error}",
                     display_path(path)
                 ));
                 // Stale history must not prevent choosing a different directory.
@@ -230,7 +251,13 @@ impl NewChatDialog {
                 DialogAction::Launch(path)
             }
             _ => {
-                self.error = Some("Папка недоступна или больше не существует".to_owned());
+                self.error = Some(
+                    tr!(
+                        "Папка недоступна или больше не существует",
+                        "The folder is unavailable or no longer exists"
+                    )
+                    .to_owned(),
+                );
                 DialogAction::None
             }
         }
@@ -244,12 +271,17 @@ fn create_worktree(root: &Path) -> io::Result<PathBuf> {
         .args(["rev-parse", "--show-prefix"])
         .output()?;
     if !prefix.status.success() || prefix.stdout != b"\n" {
-        return Err(io::Error::other("Выберите корень Git-репозитория"));
+        return Err(io::Error::other(tr!(
+            "Выберите корень Git-репозитория",
+            "Select the root of a Git repository"
+        )));
     }
     let name = format!("cct-{}", uuid::Uuid::new_v4());
     let path = root
         .parent()
-        .ok_or_else(|| io::Error::other("Нет родительской папки"))?
+        .ok_or_else(|| {
+            io::Error::other(tr!("Нет родительской папки", "There is no parent folder"))
+        })?
         .join(&name);
     let status = Command::new("git")
         .current_dir(root)
@@ -270,7 +302,10 @@ fn create_worktree(root: &Path) -> io::Result<PathBuf> {
         .stderr(Stdio::null())
         .status()?;
     if !status.success() {
-        return Err(io::Error::other("Git: не удалось создать worktree от HEAD"));
+        return Err(io::Error::other(tr!(
+            "Git: не удалось создать worktree от HEAD",
+            "Git: could not create a worktree from HEAD"
+        )));
     }
     Ok(path)
 }

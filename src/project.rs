@@ -120,11 +120,11 @@ impl Panel {
             theme.project_heading(),
         )];
         if self.query.root.as_os_str().is_empty() {
-            lines.push("Откройте чат".into());
+            lines.push(tr!("Откройте чат", "Open a chat").into());
         } else if self.pending.is_some() {
             lines.push("…".into());
         } else if self.rows.is_empty() {
-            lines.push("Пусто".into());
+            lines.push(tr!("Пусто", "Empty").into());
         } else {
             lines.extend(
                 self.rows
@@ -134,7 +134,12 @@ impl Panel {
                     .map(|row| Line::raw(&row.0)),
             );
         }
-        let title = ["Файлы", "Git status", "Git diff", "Git staged"][self.query.tab];
+        let title = [
+            tr!("Файлы", "Files"),
+            "Git status",
+            "Git diff",
+            "Git staged",
+        ][self.query.tab];
         frame.render_widget(
             Paragraph::new(lines).block(
                 Block::bordered()
@@ -228,7 +233,10 @@ fn load(q: &Query) -> io::Result<Vec<Row>> {
     let status = child.wait()?;
     result?;
     if !truncated && !status.success() {
-        return Err(io::Error::other("Git недоступен"));
+        return Err(io::Error::other(tr!(
+            "Git недоступен",
+            "Git is unavailable"
+        )));
     }
     let mut rows: Vec<_> = String::from_utf8_lossy(&data)
         .lines()

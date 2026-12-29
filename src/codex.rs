@@ -47,7 +47,7 @@ pub fn agent_icons() -> bool {
     std::env::var_os("CCT_AGENT_ICONS").is_some_and(|v| v == "1")
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub usage: Usage,
     // When Codex reported the limits; the file time also moves on unrelated records.
@@ -55,6 +55,17 @@ pub struct Snapshot {
     pub agents: std::collections::BTreeMap<String, String>,
     pub window: Option<u64>,
     pub event: Option<(&'static str, u64)>,
+    /// Start of a chat opened in the Codex terminal interface.
+    pub started: Option<u64>,
+    /// Digest of the first user message.
+    pub prompt: Option<u64>,
+}
+
+pub fn prompt_digest(text: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    text.trim().hash(&mut hasher);
+    hasher.finish()
 }
 
 pub fn message(v: &Value) -> Option<String> {
@@ -79,7 +90,7 @@ pub fn message(v: &Value) -> Option<String> {
 }
 
 // Codex 0.177+ wraps messages in item_completed instead of dedicated events.
-fn event_kind(p: &Value) -> Option<&str> {
+pub(crate) fn event_kind(p: &Value) -> Option<&str> {
     let kind = p["type"].as_str()?;
     if kind != "item_completed" {
         return Some(kind);
@@ -300,6 +311,9 @@ impl Parser {
                     .map(PathBuf::from)
                     .filter(|p| p.is_absolute());
                 self.branch = label(&p["git"]["branch"]);
+                if p["originator"] == "codex-tui" {
+                    self.snap.started = p["timestamp"].as_str().and_then(unix_time);
+                }
             }
             Some("response_item")
                 if self.input_title.is_none() && p["type"] == "message" && p["role"] == "user" =>
@@ -398,6 +412,7 @@ impl Parser {
                 Some("user_message") => {
                     let text = message(&v).unwrap_or_default();
                     let text = text.trim();
+                    self.snap.prompt.get_or_insert_with(|| prompt_digest(text));
                     if self.title.is_none() {
                         self.title = chat_title(text)
                     }

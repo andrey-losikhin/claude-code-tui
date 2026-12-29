@@ -13,139 +13,410 @@ struct Section {
     title: &'static str,
     /// Keys from the command registry, shown before the fixed rows.
     commands: &'static str,
-    rows: &'static [(&'static str, &'static str)],
+    rows: Vec<(&'static str, &'static str)>,
 }
 
-const SECTIONS: &[Section] = &[
-    Section {
-        title: "Панели",
-        commands: "1234udzig",
-        rows: &[
-            ("Alt+←/→/↑/↓", "Перейти на соседнюю панель"),
-            (
-                "Мышь",
-                "Клик выбирает, колесо листает, граница меняет размер",
+fn sections() -> Vec<Section> {
+    vec![
+        Section {
+            title: tr!("Панели", "Panels"),
+            commands: "1234udzig",
+            rows: vec![
+                (
+                    "Alt+←/→/↑/↓",
+                    tr!("Перейти на соседнюю панель", "Go to the neighbouring panel"),
+                ),
+                (
+                    "Alt+Shift+H/J/K/L",
+                    tr!("То же без стрелок", "The same without arrows"),
+                ),
+                (
+                    tr!("H/J/K/L (Р/О/Л/Д)", "H/J/K/L"),
+                    tr!(
+                        "Стрелки ←/↓/↑/→ в списках, выборе папки и просмотре",
+                        "Arrows ←/↓/↑/→ in lists, the folder picker and previews"
+                    ),
+                ),
+                (
+                    "Ctrl+J / Ctrl+K",
+                    tr!(
+                        "Вниз / вверх в окнах с вводом текста и в справке",
+                        "Down / up in windows with text input and in help"
+                    ),
+                ),
+                (
+                    tr!("Мышь", "Mouse"),
+                    tr!(
+                        "Клик выбирает, колесо листает, граница меняет размер",
+                        "Click selects, wheel scrolls, dragging a border resizes"
+                    ),
+                ),
+            ],
+        },
+        Section {
+            title: tr!("Чаты", "Chats"),
+            commands: "n6sjwfx",
+            rows: vec![(
+                "Alt+PgUp / PgDn",
+                tr!(
+                    "Предыдущий / следующий открытый чат",
+                    "Previous / next open chat"
+                ),
+            )],
+        },
+        Section {
+            title: tr!("Заметки и вывод", "Notes and output"),
+            commands: "mlebc",
+            rows: vec![
+                (
+                    ":w / :wq",
+                    tr!(
+                        "В заметке: сохранить / сохранить и закрыть",
+                        "In a note: save / save and close"
+                    ),
+                ),
+                (
+                    tr!("Двойной клик", "Double click"),
+                    tr!(
+                        "Скопировать слово, тройной - абзац",
+                        "Copy a word; triple click copies a paragraph"
+                    ),
+                ),
+                (
+                    tr!("Клик по ⧉", "Click on ⧉"),
+                    tr!(
+                        "Скопировать цитату или блок кода",
+                        "Copy a quote or a code block"
+                    ),
+                ),
+                (
+                    tr!("Ctrl+клик", "Ctrl+click"),
+                    tr!(
+                        "Открыть файл проекта из текста чата",
+                        "Open a project file mentioned in the chat"
+                    ),
+                ),
+            ],
+        },
+        Section {
+            title: tr!("Приложение", "Application"),
+            commands: "khopyq",
+            rows: vec![(
+                tr!("Alt+K, «увед»", "Alt+K, \"notif\""),
+                tr!(
+                    "Уведомления и звук: включить или выключить",
+                    "Notifications and sound: turn on or off"
+                ),
+            )],
+        },
+        Section {
+            title: tr!(
+                "Меню задач: Alt+Space или Alt+5, затем",
+                "Task menu: Alt+Space or Alt+5, then"
             ),
-        ],
-    },
-    Section {
-        title: "Чаты",
-        commands: "n6sjwfx",
-        rows: &[("Alt+PgUp / PgDn", "Предыдущий / следующий открытый чат")],
-    },
-    Section {
-        title: "Заметки и вывод",
-        commands: "mlebc",
-        rows: &[
-            (":w / :wq", "В заметке: сохранить / сохранить и закрыть"),
-            ("Двойной клик", "Скопировать слово, тройной - абзац"),
-            ("Клик по ⧉", "Скопировать цитату или блок кода"),
-            ("Ctrl+клик", "Открыть файл проекта из текста чата"),
-        ],
-    },
-    Section {
-        title: "Приложение",
-        commands: "khopyq",
-        rows: &[(
-            "Alt+K, «увед»",
-            "Уведомления и звук: включить или выключить",
-        )],
-    },
-    Section {
-        title: "Меню задач: Alt+Space или Alt+5, затем",
-        commands: "",
-        rows: &[
-            ("D / В", "Продолжить задачу в Claude"),
-            ("X / Ч", "Продолжить задачу в Codex"),
-            ("Shift+D / X / R", "То же и дописать своё сообщение"),
-            ("S / Ы", "Все задачи"),
-            ("N / Т", "Новый чат с выбором агента"),
-            ("T / Е", "Открытые чаты с просмотром"),
-            ("R / К", "Ревью в Codex, затем разбор в Claude"),
-            ("B / И", "Привязать чат к задаче"),
-            ("A / Ф", "Автоперенос активного чата вкл/выкл"),
-            ("F / А", "В поиске: группа задачи / все чаты"),
-            ("C / С", "В поиске: копировать команду продолжения"),
-        ],
-    },
-    Section {
-        title: "В списке проектов",
-        commands: "",
-        rows: &[
-            ("↑/↓", "Выбрать"),
-            ("←/→", "Свернуть / развернуть проект"),
-            ("Enter", "Открыть чат, раскрыть папку или задачу"),
-            ("O / Щ", "Возобновить выбранный чат"),
-            ("N / Т", "Новый чат"),
-            ("F / А или /", "Поиск в списке, Esc сбрасывает"),
-            ("R / К", "Переименовать чат"),
-            ("P / З", "Закрепить чат"),
-            ("M / Ь", "Модель для новых запусков"),
-            ("X / Ч", "Скрыть проект из списка"),
-            ("Space", "Меню задач"),
-            ("Tab", "Перейти в диалог"),
-            ("?", "Эта справка"),
-        ],
-    },
-    Section {
-        title: "В открытых чатах",
-        commands: "",
-        rows: &[
-            ("↑/↓", "Переключить чат"),
-            ("Enter", "Перейти в диалог"),
-            ("R / К", "Переименовать чат"),
-        ],
-    },
-    Section {
-        title: "Просмотр открытых чатов: Alt+Space, T",
-        commands: "",
-        rows: &[
-            ("J / K, ↑/↓", "Следующий / предыдущий"),
-            ("gg / G", "Первый / последний"),
-            ("U / D", "На 10 вверх / вниз"),
-            ("L или Enter", "Открыть чат"),
-            ("X или Delete", "Закрыть чат"),
-            ("Space", "Просмотр на всю ширину"),
-            ("H, Q или Esc", "Назад"),
-        ],
-    },
-    Section {
-        title: "Окно нового чата",
-        commands: "",
-        rows: &[
-            ("Enter", "Начать чат в выбранном проекте"),
-            ("Alt+W/Ц", "Начать чат в новом git worktree"),
-            ("Tab или →", "Выбрать папку в браузере"),
-            ("Enter или →", "В браузере: открыть папку"),
-            ("← или Backspace", "В браузере: на уровень выше"),
-            ("Space", "В браузере: начать чат здесь"),
-        ],
-    },
-    Section {
-        title: "Окно поиска чатов",
-        commands: "",
-        rows: &[
-            ("Tab", "Запрос, галка, результаты, заметка"),
-            ("Space", "На галке: искать по всему содержимому"),
-            ("PgUp / PgDn", "Листать результаты"),
-            ("Enter", "Открыть чат"),
-            ("N / Т", "В результатах: показать заметку"),
-        ],
-    },
-    Section {
-        title: "Редактор проекта: Alt+P, затем Space и цифра",
-        commands: "",
-        rows: &[
-            ("1", "Дерево файлов"),
-            ("2 / 3 / 7", "Git: статус / изменения / в индексе"),
-            ("4", "Запустить тесты или команду"),
-            ("5", "Терминал"),
-            ("6 / 8", "Список worktree / создать новый"),
-            ("gt / gT", "Следующая / предыдущая вкладка"),
-            ("Ctrl+\\ Ctrl+N", "Выйти из ввода в терминале"),
-        ],
-    },
-];
+            commands: "",
+            rows: vec![
+                (
+                    tr!("D / В", "D"),
+                    tr!("Продолжить задачу в Claude", "Continue the task in Claude"),
+                ),
+                (
+                    tr!("X / Ч", "X"),
+                    tr!("Продолжить задачу в Codex", "Continue the task in Codex"),
+                ),
+                (
+                    "Shift+D / X / R",
+                    tr!(
+                        "То же и дописать своё сообщение",
+                        "The same with your own message added"
+                    ),
+                ),
+                (tr!("S / Ы", "S"), tr!("Все задачи", "All tasks")),
+                (
+                    tr!("N / Т", "N"),
+                    tr!(
+                        "Новый чат с выбором агента",
+                        "New chat with a choice of agent"
+                    ),
+                ),
+                (
+                    tr!("T / Е", "T"),
+                    tr!("Открытые чаты с просмотром", "Open chats with a preview"),
+                ),
+                (
+                    tr!("R / К", "R"),
+                    tr!(
+                        "Ревью в Codex, затем разбор в Claude",
+                        "Review in Codex, then triage in Claude"
+                    ),
+                ),
+                (
+                    tr!("B / И", "B"),
+                    tr!("Привязать чат к задаче", "Link the chat to a task"),
+                ),
+                (
+                    tr!("A / Ф", "A"),
+                    tr!(
+                        "Автоперенос активного чата вкл/выкл",
+                        "Auto handoff of the active chat on/off"
+                    ),
+                ),
+                (
+                    tr!("F / А", "F"),
+                    tr!(
+                        "В поиске: группа задачи / все чаты",
+                        "In search: task group / all chats"
+                    ),
+                ),
+                (
+                    tr!("C / С", "C"),
+                    tr!(
+                        "В поиске: копировать команду продолжения",
+                        "In search: copy the continue command"
+                    ),
+                ),
+            ],
+        },
+        Section {
+            title: tr!("В списке проектов", "In the project list"),
+            commands: "",
+            rows: vec![
+                ("↑/↓", tr!("Выбрать", "Select")),
+                (
+                    "←/→",
+                    tr!(
+                        "Свернуть / развернуть проект",
+                        "Collapse / expand a project"
+                    ),
+                ),
+                (
+                    "Enter",
+                    tr!(
+                        "Открыть чат, раскрыть папку или задачу",
+                        "Open a chat, expand a folder or a task"
+                    ),
+                ),
+                (
+                    tr!("O / Щ", "O"),
+                    tr!("Возобновить выбранный чат", "Resume the selected chat"),
+                ),
+                (tr!("N / Т", "N"), tr!("Новый чат", "New chat")),
+                (
+                    tr!("F / А или /", "F or /"),
+                    tr!(
+                        "Поиск в списке, Esc сбрасывает",
+                        "Search the list, Esc clears it"
+                    ),
+                ),
+                (
+                    tr!("R / К", "R"),
+                    tr!("Переименовать чат", "Rename the chat"),
+                ),
+                (tr!("P / З", "P"), tr!("Закрепить чат", "Pin the chat")),
+                (
+                    tr!("M / Ь", "M"),
+                    tr!("Модель для новых запусков", "Model for new launches"),
+                ),
+                (
+                    tr!("X / Ч", "X"),
+                    tr!("Скрыть проект из списка", "Hide the project from the list"),
+                ),
+                (
+                    tr!("U / Г", "U"),
+                    tr!(
+                        "Вернуть только что скрытый проект",
+                        "Restore the project just hidden"
+                    ),
+                ),
+                ("Space", tr!("Меню задач", "Task menu")),
+                ("Tab", tr!("Перейти в диалог", "Go to the dialogue")),
+                ("?", tr!("Эта справка", "This help")),
+            ],
+        },
+        Section {
+            title: tr!("В открытых чатах", "In open chats"),
+            commands: "",
+            rows: vec![
+                (
+                    tr!("↑/↓ или J/K", "↑/↓ or J/K"),
+                    tr!("Переключить чат", "Switch chat"),
+                ),
+                (
+                    tr!("Alt+W / Ц", "Alt+W"),
+                    tr!(
+                        "К следующему чату, который ждёт вас",
+                        "To the next chat waiting for you"
+                    ),
+                ),
+                ("Enter", tr!("Перейти в диалог", "Go to the dialogue")),
+                (
+                    tr!("R / К", "R"),
+                    tr!("Переименовать чат", "Rename the chat"),
+                ),
+            ],
+        },
+        Section {
+            title: tr!(
+                "Просмотр открытых чатов: Alt+Space, T",
+                "Open chats preview: Alt+Space, T"
+            ),
+            commands: "",
+            rows: vec![
+                (
+                    "J / K, ↑/↓",
+                    tr!("Следующий / предыдущий", "Next / previous"),
+                ),
+                ("gg / G", tr!("Первый / последний", "First / last")),
+                ("U / D", tr!("На 10 вверх / вниз", "10 up / down")),
+                (
+                    tr!("L или Enter", "L or Enter"),
+                    tr!("Открыть чат", "Open the chat"),
+                ),
+                (
+                    tr!("X или Delete", "X or Delete"),
+                    tr!("Закрыть чат", "Close the chat"),
+                ),
+                ("Space", tr!("Просмотр на всю ширину", "Full-width preview")),
+                (tr!("H, Q или Esc", "H, Q or Esc"), tr!("Назад", "Back")),
+            ],
+        },
+        Section {
+            title: tr!("Окно нового чата", "New chat window"),
+            commands: "",
+            rows: vec![
+                (
+                    "Enter",
+                    tr!(
+                        "Начать чат в выбранном проекте",
+                        "Start a chat in the selected project"
+                    ),
+                ),
+                (
+                    tr!("Alt+W/Ц", "Alt+W"),
+                    tr!(
+                        "Начать чат в новом git worktree",
+                        "Start a chat in a new git worktree"
+                    ),
+                ),
+                (
+                    tr!("Tab или →", "Tab or →"),
+                    tr!("Выбрать папку в браузере", "Choose a folder in the browser"),
+                ),
+                (
+                    tr!("Enter или →", "Enter or →"),
+                    tr!(
+                        "В браузере: открыть папку",
+                        "In the browser: open the folder"
+                    ),
+                ),
+                (
+                    tr!("← или Backspace", "← or Backspace"),
+                    tr!(
+                        "В браузере: на уровень выше",
+                        "In the browser: one level up"
+                    ),
+                ),
+                (
+                    "Space",
+                    tr!(
+                        "В браузере: начать чат здесь",
+                        "In the browser: start a chat here"
+                    ),
+                ),
+            ],
+        },
+        Section {
+            title: tr!("Окно поиска чатов", "Chat search window"),
+            commands: "",
+            rows: vec![
+                (
+                    "Tab",
+                    tr!(
+                        "Запрос, галка, результаты, заметка",
+                        "Query, checkbox, results, note"
+                    ),
+                ),
+                (
+                    "Space",
+                    tr!(
+                        "На галке: искать по всему содержимому",
+                        "On the checkbox: search the full content"
+                    ),
+                ),
+                (
+                    "PgUp / PgDn",
+                    tr!("Листать результаты", "Page through the results"),
+                ),
+                (
+                    "Ctrl+H/J/K/L",
+                    tr!(
+                        "Стрелки; ←/→ в результатах и просмотре",
+                        "Arrows; ←/→ in the results and preview"
+                    ),
+                ),
+                ("Enter", tr!("Открыть чат", "Open the chat")),
+                (
+                    "→",
+                    tr!(
+                        "В результатах: показать совпадения в тексте",
+                        "In the results: show matches in the text"
+                    ),
+                ),
+                (
+                    "← / →",
+                    tr!(
+                        "В просмотре: другое совпадение",
+                        "In the preview: another match"
+                    ),
+                ),
+                (
+                    tr!("N / Т", "N"),
+                    tr!(
+                        "В результатах: показать заметку",
+                        "In the results: show the note"
+                    ),
+                ),
+            ],
+        },
+        Section {
+            title: tr!(
+                "Редактор проекта: Alt+P, затем Space и цифра",
+                "Project editor: Alt+P, then Space and a digit"
+            ),
+            commands: "",
+            rows: vec![
+                ("1", tr!("Дерево файлов", "File tree")),
+                (
+                    "2 / 3 / 7",
+                    tr!(
+                        "Git: статус / изменения / в индексе",
+                        "Git: status / changes / staged"
+                    ),
+                ),
+                (
+                    "4",
+                    tr!("Запустить тесты или команду", "Run tests or a command"),
+                ),
+                ("5", tr!("Терминал", "Terminal")),
+                (
+                    "6 / 8",
+                    tr!(
+                        "Список worktree / создать новый",
+                        "List worktrees / create one"
+                    ),
+                ),
+                (
+                    "gt / gT",
+                    tr!("Следующая / предыдущая вкладка", "Next / previous tab"),
+                ),
+                (
+                    "Ctrl+\\ Ctrl+N",
+                    tr!("Выйти из ввода в терминале", "Leave terminal input mode"),
+                ),
+            ],
+        },
+    ]
+}
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
@@ -173,7 +444,7 @@ fn section_lines(section: &Section, width: usize, query: &str, theme: Theme) -> 
     ))];
     let commands = section.commands.chars().filter_map(|key| {
         let command = COMMANDS.iter().find(|command| command.key == key)?;
-        Some((command.shortcut(), command.label))
+        Some((command.shortcut(), command.label()))
     });
     let rows = section
         .rows
@@ -205,9 +476,16 @@ pub fn render(frame: &mut Frame, popup: Rect, scroll: u16, query: &str, theme: T
     let block = Block::bordered()
         .border_style(theme.focused_border(true))
         .title(if query.is_empty() {
-            "Справка по клавишам · наберите слово для поиска · ↑/↓ листать · Esc закрыть".to_owned()
+            tr!(
+                "Справка по клавишам · наберите слово для поиска · ↑/↓ листать · Esc закрыть",
+                "Keyboard help · type a word to search · ↑/↓ scroll · Esc close"
+            )
+            .to_owned()
         } else {
-            format!("Справка по клавишам · поиск: {query} · Esc сбросить")
+            trf!(
+                "Справка по клавишам · поиск: {query} · Esc сбросить",
+                "Keyboard help · search: {query} · Esc clear"
+            )
         });
     let inner = block.inner(popup);
     frame.render_widget(Clear, popup);
@@ -218,7 +496,7 @@ pub fn render(frame: &mut Frame, popup: Rect, scroll: u16, query: &str, theme: T
         1
     };
     let areas = Layout::horizontal(vec![Constraint::Ratio(1, count); count as usize]).split(inner);
-    let blocks: Vec<_> = SECTIONS
+    let blocks: Vec<_> = sections()
         .iter()
         .map(|section| section_lines(section, usize::from(areas[0].width), query, theme))
         .collect();
@@ -236,7 +514,7 @@ pub fn render(frame: &mut Frame, popup: Rect, scroll: u16, query: &str, theme: T
         columns[column].extend(lines);
     }
     if columns.iter().all(Vec::is_empty) {
-        columns[0].push(Line::from("Ничего не найдено"));
+        columns[0].push(Line::from(tr!("Ничего не найдено", "Nothing found")));
     }
     let longest = columns.iter().map(Vec::len).max().unwrap_or(0);
     let limit = longest
@@ -251,15 +529,27 @@ pub fn render(frame: &mut Frame, popup: Rect, scroll: u16, query: &str, theme: T
 pub fn footer(app: &App) -> &'static str {
     match app.focused_panel {
         FocusPanel::Projects => {
-            "Alt+H все клавиши · Enter открыть · N новый чат · F поиск · R имя · P закрепить · Space меню · Alt+Q выход"
+            tr!(
+                "Alt+H все клавиши · Enter открыть · N новый чат · F поиск · R имя · P закрепить · Space меню · Alt+Q выход",
+                "Alt+H all keys · Enter open · N new chat · F search · R rename · P pin · Space menu · Alt+Q quit"
+            )
         }
         FocusPanel::OpenSessions => {
-            "Alt+H все клавиши · ↑/↓ чат · Enter в диалог · R имя · Alt+X закрыть"
+            tr!(
+                "Alt+H все клавиши · ↑/↓ или J/K чат · Alt+W ждущий чат · Enter в диалог · R имя · Alt+X закрыть",
+                "Alt+H all keys · ↑/↓ or J/K chat · Alt+W waiting chat · Enter dialogue · R rename · Alt+X close"
+            )
         }
         FocusPanel::Dialogue => {
-            "Alt+H все клавиши · Alt+Space меню · Alt+N новый чат · Alt+PgUp/PgDn чаты · Alt+M заметка · Alt+X закрыть"
+            tr!(
+                "Alt+H все клавиши · Alt+Space меню · Alt+N новый чат · Alt+PgUp/PgDn чаты · Alt+M заметка · Alt+X закрыть",
+                "Alt+H all keys · Alt+Space menu · Alt+N new chat · Alt+PgUp/PgDn chats · Alt+M note · Alt+X close"
+            )
         }
-        FocusPanel::Notes => "Alt+H все клавиши · :w сохранить · Alt+M скрыть · Alt+↑ в чат",
+        FocusPanel::Notes => tr!(
+            "Alt+H все клавиши · :w сохранить · Alt+M скрыть · Alt+↑ в чат",
+            "Alt+H all keys · :w save · Alt+M hide · Alt+↑ chat"
+        ),
     }
 }
 
@@ -271,7 +561,7 @@ mod tests {
 
     #[test]
     fn every_command_is_listed_once() {
-        let mut listed: Vec<char> = SECTIONS.iter().flat_map(|s| s.commands.chars()).collect();
+        let mut listed: Vec<char> = sections().iter().flat_map(|s| s.commands.chars()).collect();
         let mut keys: Vec<char> = COMMANDS.iter().map(|command| command.key).collect();
         listed.sort_unstable();
         keys.sort_unstable();
@@ -282,7 +572,7 @@ mod tests {
     fn search_keeps_matching_rows_and_whole_sections() {
         let theme = Theme::from_environment();
         let count = |query: &str| -> Vec<usize> {
-            SECTIONS
+            sections()
                 .iter()
                 .map(|section| section_lines(section, 200, query, theme).len())
                 .filter(|lines| *lines > 0)
@@ -290,9 +580,9 @@ mod tests {
         };
         // A title, one row and a blank line.
         assert_eq!(count("WORKTREE"), [3, 3]);
-        assert_eq!(count("окно поиска"), [7]);
+        assert_eq!(count("окно поиска"), [10]);
         assert!(count("нет такого").is_empty());
-        assert_eq!(count("").len(), SECTIONS.len());
+        assert_eq!(count("").len(), sections().len());
     }
 
     #[test]

@@ -33,13 +33,16 @@ flowchart LR
 | `commands.rs`, `workspace.rs` | Shared action registry and fuzzy modal navigation |
 | `search.rs` | Cancellable bounded transcript/Markdown search worker |
 | `chat_search.rs` | Title-first chat table, grouped content hits and inline saved-note preview |
-| `main.rs` | Events, global shortcuts, focus, clipboard, temporary snapshots |
+| `main.rs` | Startup, event loop, launching chats, clipboard, temporary snapshots |
+| `runtime.rs` | State of the running TUI, input steps, chat search refresh, hook events, drawing |
 | `app.rs` | Project rows, selected IDs, local overrides, live-state reconciliation |
+| `open_chats.rs` | Order and headings of open chats: project, then z-flow task |
 | `pty.rs` | Child processes, vt100 screens, resizing, input encoding and selection |
 | `sessions.rs` | History scan, latest customTitle/aiTitle, task stages, incremental log cache |
 | `new_chat.rs` | Modal project selection and directory browsing |
 | `notes.rs` | Markdown files, migration and per-session editor visibility |
 | `config.rs` | XDG JSON configuration and replacement writes |
+| `i18n.rs` | Interface language and the `tr!` / `trf!` macros holding both texts |
 | `theme.rs`, `ui.rs` | Terminal palette, layout, panels and cursor placement |
 
 ## Sessions and titles
@@ -48,6 +51,9 @@ New chats receive a UUID passed with `claude --session-id=<id>`. Existing chats
 use `claude --resume=<id>`. PTYs are keyed by session ID; selecting a running
 session reuses its process. Open entries appear before Claude writes history.
 Closing a PTY removes it from the open list but leaves persisted history/notes.
+
+The first history scan runs in the background: the window opens at once and saved
+chats appear when it ends. Restoring a named workspace waits for it.
 
 History is polled every two seconds outside modal/text input and after process
 completion. The selected transcript path is retained so search uses the same
@@ -86,7 +92,8 @@ Notes live in `~/knowledge-base/claude-code-tui/notes/<session-id>.md`.
 Existing XDG notes are copied on open without overwrite. Hidden editor PTYs keep
 unsaved buffers; visibility follows the active chat. Exiting asks Neovim editors
 to `:confirm qall` and waits for them. Output-viewer snapshots are disposable;
-normal close removes them. See [security boundaries](../SECURITY.md).
+normal close removes them. A closed chat leaves the list at once while a worker stops
+its process; reopening the same chat and exiting wait for that worker. See [security boundaries](../SECURITY.md).
 
 ## Activity, search and layout
 
@@ -106,8 +113,10 @@ Enter targets the real CLI session, never a snippet editor. Query, scope, table
 selection/offset and preview focus remain in the same popup. Note preview reads
 at most 256 KiB, strips terminal controls and never writes to Markdown or Neovim.
 The existing worker reads only saved message text and Markdown in a cancellable
-worker with explicit bounds, keeping snippets in memory. Note append operations
-use the running editor buffer when present. Layout percentages live in XDG
+worker with explicit bounds, keeping snippets in memory. Up to four threads share
+a five-second limit; a file gives at most 20 hits, and a record over 1 MiB is
+skipped alone. Note append operations use the running editor buffer when present.
+Layout percentages live in XDG
 config; maximizing is temporary and does not replace saved proportions.
 
 ## Named workspace lifecycle
@@ -146,4 +155,4 @@ Codex runs in its own PTY. The history scanner reads local rollout JSONL and nam
 
 Claude limits arrive through the statusLine hook and are merged into `limits.json` per window: the later reset wins, then the higher percentage. Codex limits are recomputed from the scanned rollouts.
 
-The history cache keeps the parser state after the last complete line of each log. When a log grows, only the new bytes are read. A truncated or replaced file, a changed tail, project hint or binding causes a full read. An unfinished last line is parsed on a copy of the state.
+The history cache keeps the parser state after the last complete line of each log. When a log grows, only the new bytes are read. A truncated or replaced file, a changed tail or binding causes a full read. A log with the same size, time and inode is not opened. An unfinished last line is parsed on a copy of the state.

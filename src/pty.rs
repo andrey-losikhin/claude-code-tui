@@ -1,4 +1,5 @@
 mod copy;
+pub use copy::CopyBlock;
 mod file_link;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -19,13 +20,16 @@ use vt100::{Color as VtColor, Parser};
 struct ManagedSession {
     title: String,
     project_path: PathBuf,
-    master: Box<dyn MasterPty>,
+    master: Box<dyn MasterPty + Send>,
     writer: InputWriter,
     child: Box<dyn Child + Send + Sync>,
     output: Receiver<Vec<u8>>,
     remainder: Vec<u8>,
     parser: Parser<CursorState>,
     stopped: Option<String>,
+    launched: u64,
+    /// Digest of the first message passed to Codex.
+    prompt: Option<u64>,
 }
 
 // Keep only visible cells. Cloning the parser screen also copies 2,000 history rows.
@@ -157,7 +161,10 @@ impl InputWriter {
         let full = || {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Ввод не отправлен: превышен лимит очереди PTY",
+                tr!(
+                    "Ввод не отправлен: превышен лимит очереди PTY",
+                    "Input not sent: the PTY queue is full"
+                ),
             )
         };
         // Only the UI enqueues input. The writer can only reduce this count.
@@ -169,9 +176,10 @@ impl InputWriter {
             self.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
             match error {
                 TrySendError::Full(_) => full(),
-                TrySendError::Disconnected(_) => {
-                    io::Error::new(io::ErrorKind::BrokenPipe, "процесс закрыл ввод")
-                }
+                TrySendError::Disconnected(_) => io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    tr!("процесс закрыл ввод", "the process closed its input"),
+                ),
             }
         })
     }
@@ -190,6 +198,8 @@ pub struct OpenSession {
 pub struct PtyManager {
     sessions: HashMap<String, ManagedSession>,
     order: Vec<String>,
+    // Closed sessions whose processes are still being stopped.
+    closing: HashMap<String, thread::JoinHandle<()>>,
     active: Option<String>,
     selection: Option<DragSelection>,
     flash: Option<(std::time::Instant, DragSelection)>,
@@ -410,20 +420,30 @@ impl PtyManager {
                 command.arg(format!("--model={model}"));
             }
             command.cwd(project_path);
+            let mut digest = None;
             let key = if matches!(launch, Launch::New) && session_id.starts_with("pending-codex-") {
                 session_id
             } else if let Launch::Codex(prompt) = launch {
                 if let Some(text) = prompt {
                     command.arg(text);
+                    digest = Some(crate::codex::prompt_digest(text));
                 }
                 format!("pending-codex-{session_id}")
             } else {
-                let native = crate::codex::native(&session_id)
-                    .ok_or_else(|| io::Error::other("Codex ещё не записал ID"))?;
+                let native = crate::codex::native(&session_id).ok_or_else(|| {
+                    io::Error::other(tr!(
+                        "Codex ещё не записал ID",
+                        "Codex has not written its ID yet"
+                    ))
+                })?;
                 command.args(["resume", native]);
                 session_id
             };
-            return self.spawn_session(key, title, project_path, command, size);
+            let id = self.spawn_session(key, title, project_path, command, size)?;
+            if let Some(session) = self.sessions.get_mut(&id) {
+                session.prompt = digest;
+            }
+            return Ok(id);
         }
         let mut command = CommandBuilder::new("claude");
         command.cwd(project_path);
@@ -470,7 +490,13 @@ impl PtyManager {
         );
         command.arg("--");
         command.arg(file);
-        self.spawn_session(id.to_owned(), "Заметка".to_owned(), cwd, command, size)?;
+        self.spawn_session(
+            id.to_owned(),
+            tr!("Заметка", "Note").to_owned(),
+            cwd,
+            command,
+            size,
+        )?;
         Ok(())
     }
 
@@ -516,7 +542,13 @@ impl PtyManager {
             command.arg("-c");
             command.arg("Explore .");
         }
-        self.spawn_session(id.into(), "Проект".into(), cwd, command, size)?;
+        self.spawn_session(
+            id.into(),
+            tr!("Проект", "Project").into(),
+            cwd,
+            command,
+            size,
+        )?;
         Ok(())
     }
 
@@ -554,7 +586,7 @@ impl PtyManager {
         command.arg(file);
         self.spawn_session(
             "output-viewer".to_owned(),
-            "Вывод чата".to_owned(),
+            tr!("Вывод чата", "Chat output").to_owned(),
             cwd,
             command,
             size,
@@ -595,6 +627,10 @@ impl PtyManager {
         command: CommandBuilder,
         size: Rect,
     ) -> io::Result<String> {
+        // Two processes must not work with one chat at the same time.
+        if let Some(worker) = self.closing.remove(&session_id) {
+            let _ = worker.join();
+        }
         let cols = size.width.saturating_sub(2).max(1);
         let rows = size.height.saturating_sub(2).max(1);
         let pty_system = native_pty_system();
@@ -607,6 +643,7 @@ impl PtyManager {
             })
             .map_err(io::Error::other)?;
 
+        let launched = crate::events::unix_now();
         let mut child = pair
             .slave
             .spawn_command(command)
@@ -654,6 +691,8 @@ impl PtyManager {
                     CursorState::default(),
                 ),
                 stopped: None,
+                launched,
+                prompt: None,
             },
         );
         Ok(session_id)
@@ -664,6 +703,7 @@ impl PtyManager {
         history: &[crate::sessions::Session],
         mut rebind: impl FnMut(&str, &str),
     ) {
+        let started = self.started_chats(history);
         for old in self
             .order
             .iter_mut()
@@ -672,17 +712,20 @@ impl PtyManager {
             let Some(session) = self.sessions.get(old) else {
                 continue;
             };
-            let Some(path) = session.child.process_id().and_then(crate::codex::rollout) else {
-                continue;
+            let found = match session.child.process_id().and_then(crate::codex::rollout) {
+                Some(path) => history.iter().find(|s| {
+                    s.codex.is_some()
+                        && s.history_path.as_ref().is_some_and(|p| {
+                            p == &path
+                                || (p.file_name() == path.file_name()
+                                    && p.canonicalize().ok().as_ref() == Some(&path))
+                        })
+                }),
+                None => started
+                    .get(old)
+                    .and_then(|id| history.iter().find(|s| s.id == *id)),
             };
-            let Some(s) = history.iter().find(|s| {
-                s.codex.is_some()
-                    && s.history_path.as_ref().is_some_and(|p| {
-                        p == &path
-                            || (p.file_name() == path.file_name()
-                                && p.canonicalize().ok().as_ref() == Some(&path))
-                    })
-            }) else {
+            let Some(s) = found else {
                 continue;
             };
             if self.sessions.contains_key(&s.id) {
@@ -696,6 +739,53 @@ impl PtyManager {
             rebind(old, &s.id);
             *old = s.id.clone();
         }
+    }
+
+    /// Since 0.180 a Codex daemon writes the rollouts, so the chat process does not hold its
+    /// own. Such chats are told apart by folder, start time and first message; a chat with
+    /// more than one possible rollout stays unbound.
+    fn started_chats(&self, history: &[crate::sessions::Session]) -> HashMap<String, String> {
+        let pending: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(id, session)| id.starts_with("pending-codex-") && session.stopped.is_none())
+            .collect();
+        if pending.is_empty() {
+            return HashMap::new();
+        }
+        let folder = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let chats: Vec<_> = history
+            .iter()
+            .filter(|s| !self.sessions.contains_key(&s.id))
+            .filter_map(|s| {
+                let snap = s.codex.as_ref()?;
+                Some((s, snap.started?, snap.prompt?))
+            })
+            .collect();
+        let fits = |session: &ManagedSession, chat: &(&crate::sessions::Session, u64, u64)| {
+            chat.1 >= session.launched
+                && match session.prompt {
+                    Some(prompt) => prompt == chat.2,
+                    // A chat started with a known message belongs to that window.
+                    None => pending
+                        .iter()
+                        .all(|(_, other)| other.prompt != Some(chat.2)),
+                }
+                && folder(&chat.0.project_path) == folder(&session.project_path)
+        };
+        pending
+            .iter()
+            .filter_map(|(id, session)| {
+                let mut fitting = chats.iter().filter(|chat| fits(session, chat));
+                let (chat, ..) = fitting.next()?;
+                let rivals = pending.iter().filter(|(_, other)| {
+                    other.prompt == session.prompt
+                        && folder(&other.project_path) == folder(&session.project_path)
+                });
+                (fitting.next().is_none() && rivals.count() == 1)
+                    .then(|| ((*id).clone(), chat.id.clone()))
+            })
+            .collect()
     }
 
     pub fn rebind_tool(&mut self, old: &str, new: &str) {
@@ -773,6 +863,12 @@ impl PtyManager {
             .unwrap_or(SetCursorStyle::DefaultUserShape)
     }
 
+    /// Puts the open chats in the given order of the same IDs.
+    pub fn arrange(&mut self, order: Vec<String>) {
+        debug_assert_eq!(order.len(), self.order.len());
+        self.order = order;
+    }
+
     pub fn cycle(&mut self, reverse: bool) -> bool {
         if self.order.is_empty() {
             return false;
@@ -799,15 +895,18 @@ impl PtyManager {
     }
 
     pub fn close_id(&mut self, id: &str) -> io::Result<Option<String>> {
-        let Some(session) = self.sessions.get_mut(id) else {
+        let Some(session) = self.sessions.remove(id) else {
             return Ok(None);
         };
-
+        self.closing.retain(|_, worker| !worker.is_finished());
         if session.stopped.is_none() {
-            terminate(vec![&mut session.child]);
+            let worker = thread::spawn(move || {
+                // Own the whole session: dropping the PTY sends newline/EOT to a live child.
+                let mut session = session;
+                terminate(vec![&mut session.child]);
+            });
+            self.closing.insert(id.to_owned(), worker);
         }
-
-        self.sessions.remove(id);
         self.order.retain(|session_id| session_id != id);
         if self.active_id() == Some(id) {
             self.active = None;
@@ -899,11 +998,14 @@ impl PtyManager {
             if session.stopped.is_none() {
                 match session.child.try_wait() {
                     Ok(Some(status)) => {
-                        session.stopped = Some(format!("Завершён: {status}"));
+                        session.stopped = Some(trf!("Завершён: {status}", "Exited: {status}"));
                         completed = true;
                     }
                     Ok(None) => {}
-                    Err(error) => session.stopped = Some(format!("Ошибка процесса: {error}")),
+                    Err(error) => {
+                        session.stopped =
+                            Some(trf!("Ошибка процесса: {error}", "Process error: {error}"))
+                    }
                 }
             }
         }
@@ -1102,7 +1204,10 @@ impl PtyManager {
 
     pub fn session_lines(&self, id: Option<&str>) -> Vec<Line<'static>> {
         let Some(session) = id.and_then(|id| self.sessions.get(id)) else {
-            return vec![Line::from("Нет активной CLI-сессии")];
+            return vec![Line::from(tr!(
+                "Нет активной CLI-сессии",
+                "No active CLI session"
+            ))];
         };
         let selection = self
             .selection
@@ -1471,6 +1576,9 @@ impl Drop for PtyManager {
                 .map(|session| &mut session.child)
                 .collect(),
         );
+        for (_, worker) in self.closing.drain() {
+            let _ = worker.join();
+        }
     }
 }
 

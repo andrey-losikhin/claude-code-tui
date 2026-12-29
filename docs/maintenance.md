@@ -30,9 +30,10 @@ of a routine merge. Workflow changes must be explained in the PR.
 
 ## Release preparation
 
-There is currently no automatic binary publication workflow; the supported
-installation path builds from source or installs an existing local release build.
-Merging a PR does not create a numbered release or Git tag.
+Pushing a `vX.Y.Z` tag runs `release.yml`: it builds an x86_64 Linux package with
+`scripts/package.sh` and attaches it with a SHA-256 file to a draft release. The tag
+must match the version in Cargo.toml. Nothing is public until a maintainer publishes
+the draft. Merging a PR does not create a numbered release or Git tag.
 
 For a separately authorized release:
 
@@ -41,11 +42,11 @@ For a separately authorized release:
    add comparison links and describe any breaking change or migration.
 3. Run the full suite and locked release build on a clean checkout; require the
    matching main CI and CodeQL results. Verify the advertised MSRV and platform.
-4. Create a `vX.Y.Z` tag at the reviewed commit and publish release notes derived
-   from the changelog. Never publish tokens, transcripts, personal paths or notes.
-5. If binaries are distributed later, document their target/toolchain/build source,
-   include LICENSE/NOTICE and publish SHA-256 checksums. Add reproducibility and
-   provenance automation before claiming either property.
+4. Create a `vX.Y.Z` tag at the reviewed commit and publish the draft with notes
+   derived from the changelog. Never publish tokens, transcripts, personal paths or notes.
+5. Before publishing, unpack the archive, check its SHA-256 and run
+   `./install.sh --no-build`. Add reproducibility and provenance automation before
+   claiming either property.
 
 ## Dependency and security upkeep
 

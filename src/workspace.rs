@@ -10,8 +10,14 @@ pub enum Target {
     Command(char),
     /// Toggles notifications: desktop when true, sound otherwise.
     Notify(bool),
+    /// Switches the interface between Russian and English.
+    Language,
     /// Confirmed closing of a working chat.
     Close(String),
+    /// Confirmed exit while chats are working.
+    Exit,
+    HiddenProjects,
+    ShowProject(PathBuf),
     Chat(String, PathBuf),
     /// Chat id and the task to bind it to; `None` removes the binding.
     Bind(String, Option<String>),
@@ -30,6 +36,9 @@ pub enum Target {
         text: String,
         note: Option<PathBuf>,
         line: usize,
+        /// File with the hit and the start of its record there.
+        path: PathBuf,
+        offset: u64,
     },
 }
 #[derive(Clone, Debug)]
@@ -44,6 +53,8 @@ pub enum Kind {
     Workspaces,
     WorkspaceName,
     Close,
+    Exit,
+    Hidden,
     Commands,
     Switcher,
     Search,
@@ -72,14 +83,16 @@ impl Popup {
     pub fn title(&self) -> &'static str {
         match self.kind {
             Kind::Flows => "Z-flow",
-            Kind::Message => "Сообщение к задаче",
-            Kind::Workspaces => "Менеджер сессий",
-            Kind::WorkspaceName => "Название сессии",
-            Kind::Close => "Чат ещё работает",
-            Kind::Commands => "Команды",
-            Kind::Switcher => "Переключить чат",
-            Kind::Search => "Поиск чатов",
-            Kind::Notes => "База знаний · заметки",
+            Kind::Message => tr!("Сообщение к задаче", "Message for the task"),
+            Kind::Workspaces => tr!("Менеджер сессий", "Session manager"),
+            Kind::WorkspaceName => tr!("Название сессии", "Session name"),
+            Kind::Close => tr!("Чат ещё работает", "The chat is still working"),
+            Kind::Exit => tr!("Чаты ещё работают", "Chats are still working"),
+            Kind::Hidden => tr!("Скрытые проекты", "Hidden projects"),
+            Kind::Commands => tr!("Команды", "Commands"),
+            Kind::Switcher => tr!("Переключить чат", "Switch chat"),
+            Kind::Search => tr!("Поиск чатов", "Chat search"),
+            Kind::Notes => tr!("База знаний · заметки", "Knowledge base · notes"),
         }
     }
     pub fn filtered(&self) -> Vec<&Entry> {
@@ -112,7 +125,11 @@ impl Popup {
             .filter(|c| *c == '\n' || !c.is_control())
             .collect();
         if self.query.len() + text.len() > crate::flow::MESSAGE_LIMIT {
-            self.hint = "Не вставлено: текст больше 100 КиБ, сохраните его в файл".into();
+            self.hint = tr!(
+                "Не вставлено: текст больше 100 КиБ, сохраните его в файл",
+                "Not pasted: the text is over 100 KiB, save it to a file"
+            )
+            .into();
         } else {
             self.query.push_str(&text);
             self.hint.clear();

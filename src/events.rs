@@ -20,12 +20,12 @@ pub enum Status {
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Unknown => "открыт · статус неизвестен",
-            Self::Working => "работает",
-            Self::Permission => "ждёт разрешения",
-            Self::Input => "ждёт ввода",
-            Self::Ready => "готово",
-            Self::Error => "ошибка",
+            Self::Unknown => tr!("открыт · статус неизвестен", "open · status unknown"),
+            Self::Working => tr!("работает", "working"),
+            Self::Permission => tr!("ждёт разрешения", "needs permission"),
+            Self::Input => tr!("ждёт ввода", "needs input"),
+            Self::Ready => tr!("готово", "ready"),
+            Self::Error => tr!("ошибка", "error"),
         }
     }
 }
@@ -48,7 +48,7 @@ pub struct HookEvent {
     usage: Usage,
 }
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize)]
+#[derive(Clone, Default, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Usage {
     pub percentages: [Option<u8>; 3],
     pub model: Option<String>,
@@ -288,20 +288,23 @@ impl Activity {
         };
         let mut parts = Vec::new();
         if let Some(time) = m.started.map(|t| t.elapsed()).or(m.elapsed) {
-            parts.push(format!("{}с", time.as_secs()));
+            parts.push(trf!("{}с", "{}s", time.as_secs()));
         }
         let [five_hours, week] =
             AgentLimits::from_usage(&m.usage, unix_now()).effective(unix_now());
         let percentages = [m.usage.percentages[0], five_hours, week];
-        for (label, value) in ["контекст", "5ч", "7д"].iter().zip(percentages) {
+        for (label, value) in [tr!("контекст", "context"), tr!("5ч", "5h"), tr!("7д", "7d")]
+            .iter()
+            .zip(percentages)
+        {
             if let Some(percent) = value {
                 parts.push(format!("{label} {percent}%"));
             }
         }
         if !m.agents.is_empty() {
-            parts.push(format!("агенты: {}", m.agents.len()));
+            parts.push(trf!("агенты: {}", "agents: {}", m.agents.len()));
             for (name, start) in m.agents.values().take(3) {
-                parts.push(format!("{name} {}с", start.elapsed().as_secs()));
+                parts.push(trf!("{name} {}с", "{name} {}s", start.elapsed().as_secs()));
             }
         }
         parts.join(" · ")
@@ -491,9 +494,9 @@ pub fn until(reset: u64, now: u64) -> String {
     let minutes = reset.saturating_sub(now).div_ceil(60);
     let (days, hours) = (minutes / 1440, minutes / 60 % 24);
     match (days, hours) {
-        (0, 0) => format!("{minutes}м"),
-        (0, _) => format!("{hours}ч {}м", minutes % 60),
-        _ => format!("{days}д {hours}ч"),
+        (0, 0) => trf!("{minutes}м", "{minutes}m"),
+        (0, _) => trf!("{hours}ч {}м", "{hours}h {}m", minutes % 60),
+        _ => trf!("{days}д {hours}ч", "{days}d {hours}h"),
     }
 }
 
@@ -583,19 +586,35 @@ pub fn emit_hook(path: &std::path::Path, usage: bool) {
     }
 }
 
-pub struct Notifier(std::sync::mpsc::SyncSender<(bool, bool, Status)>);
+/// Title and text of a desktop notification.
+type Notice = (&'static str, String);
+
+/// Says which agent and project need attention. The chat title stays private.
+pub fn notice(codex: bool, project: &std::path::Path, state: Status) -> Notice {
+    // The text is markup for most notification servers.
+    let project = crate::ui::project_name(project)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    (
+        if codex { "Codex" } else { "Claude Code" },
+        format!("{project}: {}", state.label()),
+    )
+}
+
+pub struct Notifier(std::sync::mpsc::SyncSender<(bool, bool, Notice)>);
 impl Notifier {
     pub fn new() -> Self {
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<(bool, bool, Status)>(8);
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<(bool, bool, Notice)>(8);
         std::thread::spawn(move || {
-            while let Ok((desktop, sound, state)) = receiver.recv() {
+            while let Ok((desktop, sound, (title, text))) = receiver.recv() {
                 if sound {
                     use std::io::Write;
                     let _ = io::stdout().write_all(b"\x07");
                 }
                 if desktop
                     && let Ok(mut child) = std::process::Command::new("notify-send")
-                        .args(["--app-name=Claude Code TUI", "Claude Code", state.label()])
+                        .args(["--app-name=VertuhAI", "--", title, &text])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -619,9 +638,9 @@ impl Notifier {
         });
         Self(sender)
     }
-    pub fn notify(&self, desktop: bool, sound: bool, state: Status) {
+    pub fn notify(&self, desktop: bool, sound: bool, notice: Notice) {
         if desktop || sound {
-            let _ = self.0.try_send((desktop, sound, state));
+            let _ = self.0.try_send((desktop, sound, notice));
         }
     }
 }
@@ -684,6 +703,13 @@ mod tests {
         assert_eq!(activity.states["id"], Status::Input);
         activity.apply(event("StopFailure"), false);
         assert_eq!(activity.states["id"], Status::Error);
+    }
+    #[test]
+    fn notice_names_agent_and_project() {
+        assert_eq!(
+            notice(true, std::path::Path::new("/work/a<b&c"), Status::Input),
+            ("Codex", format!("a&lt;b&amp;c: {}", Status::Input.label()))
+        );
     }
     #[test]
     fn time_until_reset() {

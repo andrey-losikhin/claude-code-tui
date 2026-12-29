@@ -4,6 +4,46 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- The application is now VertuhAI: the command is `vertuhai`, the repository is `andrey-losikhin/vertuhai`. The `claude-code-tui` command remains as a link; settings and notes stay where they were.
+
+- English interface. The language follows the system locale; switch it from Alt+K or set `CCT_LANG`.
+
+- The z-flow commands for Claude Code and Codex are included in `flow/` with an installer that keeps your own files.
+
+- The desktop launcher is now named VertuhAI. Searching the menu for Claude still finds it.
+
+- Group open chats by project and task when several projects are open, with a count of chats waiting for you (Alt+W goes to the next one).
+
+- Use h/j/k/l instead of arrows in lists, Alt+Shift+H/J/K/L between panels and Ctrl+J/K where letters type text.
+
+- Fixed new Codex 0.180 chats not joining their task: status, limits and handing a review back to Claude work again.
+
+- Alt+Space, then R in a chat without a task offers to pick one.
+
+- Ask before Alt+Q stops chats that are still working.
+
+- Offer the chats open at the last exit or crash: Alt+O, first item.
+
+- Show search matches with the neighbouring messages: → in the results, then ←/→ between matches.
+
+- Name the agent and the project in desktop notifications.
+
+- Bring back a hidden project with U right after hiding it, or any of them from Alt+K.
+
+- Keep settings changed in another window instead of overwriting them.
+
+- Include a short stage, gate, artifact and next-action summary when handing a shared flow state to Codex.
+
+- Open the window at once and load the chat history in the background.
+
+- Read the history once at startup instead of twice, and do not open unchanged files later.
+
+- Keep a task folder selected when a new chat appears in it.
+
+- Close a chat without freezing the interface while its CLI stops.
+
+- Fixed message search losing results: one very long record no longer hides the rest of a chat, a chat with many hits no longer crowds out the others, and chats over 32 MiB are searched. Search now uses several threads.
+
 - Continue a task with your own message, such as an approval or an external review, with Alt+Space, then Shift+D or Shift+X.
 
 - Review a task in Codex and hand the finished review back to Claude with Alt+Space, then R.
@@ -192,4 +232,4 @@ format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Ghostty/Kitty desktop installation and terminal palette support.
 - Linux unit/PTY CI, CodeQL, Dependabot, and community/security documentation.
 
-[Unreleased]: https://github.com/andrey-losikhin/claude-code-tui/commits/main
+[Unreleased]: https://github.com/andrey-losikhin/vertuhai/commits/main

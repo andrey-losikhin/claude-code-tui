@@ -6,39 +6,39 @@ terminal_kind=auto
 build=true
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --terminal) [[ $# -ge 2 ]] || { echo 'Укажите ghostty или kitty' >&2; exit 2; }; terminal_kind=$2; shift 2 ;;
+        --terminal) [[ $# -ge 2 ]] || { say 'Укажите ghostty или kitty' 'Specify ghostty or kitty' >&2; exit 2; }; terminal_kind=$2; shift 2 ;;
         --no-build) build=false; shift ;;
-        -h|--help) echo 'Использование: ./install.sh [--terminal ghostty|kitty] [--no-build]'; exit 0 ;;
-        *) echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
+        -h|--help) say 'Использование: ./install.sh [--terminal ghostty|kitty] [--no-build]' 'Usage: ./install.sh [--terminal ghostty|kitty] [--no-build]'; exit 0 ;;
+        *) say "Неизвестный аргумент: $1" "Unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 if [[ $terminal_kind == auto ]]; then
     if command -v kitty >/dev/null; then terminal_kind=kitty
     elif command -v ghostty >/dev/null; then terminal_kind=ghostty
-    else echo 'Для запуска нужен Ghostty или Kitty' >&2; exit 1
+    else say 'Для запуска нужен Ghostty или Kitty' 'Ghostty or Kitty is required' >&2; exit 1
     fi
 fi
 case $terminal_kind in
-    ghostty|kitty) command -v "$terminal_kind" >/dev/null || { echo "Не найден $terminal_kind" >&2; exit 1; } ;;
-    *) echo "Неизвестный терминал: $terminal_kind" >&2; exit 2 ;;
+    ghostty|kitty) command -v "$terminal_kind" >/dev/null || { say "Не найден $terminal_kind" "$terminal_kind not found" >&2; exit 1; } ;;
+    *) say "Неизвестный терминал: $terminal_kind" "Unknown terminal: $terminal_kind" >&2; exit 2 ;;
 esac
-command -v python3 >/dev/null || { echo 'Для установки нужен python3' >&2; exit 1; }
+command -v python3 >/dev/null || { say 'Для установки нужен python3' 'python3 is required for the installation' >&2; exit 1; }
 if [[ $build == true ]]; then
     tui_cargo_build build --release --manifest-path "$project_root/Cargo.toml" --target-dir "$project_root/target" --locked
 fi
-binary="$project_root/target/release/claude-code-tui"
-[[ -x $binary ]] || { echo 'Нет release-сборки; запустите без --no-build' >&2; exit 1; }
-: "${HOME:?Не задан HOME}"
+binary="$project_root/target/release/vertuhai"
+[[ -x $binary ]] || { say 'Нет release-сборки; запустите без --no-build' 'No release build; run without --no-build' >&2; exit 1; }
+: "${HOME:?HOME is not set}"
 bin_dir="$HOME/.local/bin"
 applications_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-[[ $HOME == /* && $applications_dir == /* ]] || { echo 'HOME/XDG_DATA_HOME должны быть абсолютными путями' >&2; exit 1; }
+[[ $HOME == /* && $applications_dir == /* ]] || { say 'HOME/XDG_DATA_HOME должны быть абсолютными путями' 'HOME/XDG_DATA_HOME must be absolute paths' >&2; exit 1; }
 install -d "$bin_dir" "$applications_dir"
-install -Dm644 "$project_root/assets/vertuhai-icon.svg" "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/claude-code-tui.svg"
-font_dir="${XDG_DATA_HOME:-$HOME/.local/share}/fonts/claude-code-tui"
+install -Dm644 "$project_root/assets/vertuhai-icon.svg" "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/vertuhai.svg"
+font_dir="${XDG_DATA_HOME:-$HOME/.local/share}/fonts/vertuhai"
 install -Dm644 "$project_root/assets/cct-agents.ttf" "$font_dir/cct-agents.ttf"
 install -Dm644 "$project_root/assets/cct-agents.LICENSE" "$font_dir/cct-agents.LICENSE"
-install -m 755 "$binary" "$bin_dir/claude-code-tui"
-launcher="$bin_dir/claude-code-tui-launch"
+install -m 755 "$binary" "$bin_dir/vertuhai"
+launcher="$bin_dir/vertuhai-launch"
 {
     printf '#!/usr/bin/env bash\nset -euo pipefail\nterminal_kind=%q\n' "$terminal_kind"
     cat <<'LAUNCH'
@@ -68,13 +68,22 @@ if [[ $terminal_kind == kitty ]]; then
     done
 fi
 case $terminal_kind in
-    ghostty) exec ghostty "${terminal_args[@]}" --working-directory="$HOME" "$@" -e "$bin_dir/claude-code-tui" ;;
-    kitty) exec kitty "${terminal_args[@]}" --directory="$HOME" "$@" "$bin_dir/claude-code-tui" ;;
+    ghostty) exec ghostty "${terminal_args[@]}" --working-directory="$HOME" "$@" -e "$bin_dir/vertuhai" ;;
+    kitty) exec kitty "${terminal_args[@]}" --directory="$HOME" "$@" "$bin_dir/vertuhai" ;;
 esac
 LAUNCH
 } > "$launcher"
 chmod 755 "$launcher"
-python3 - "$launcher" "$applications_dir/claude-code-tui.desktop" <<'PY'
+# The former name keeps working as a command; its menu entry, icon and font are replaced.
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+ln -sfn vertuhai "$bin_dir/claude-code-tui"
+ln -sfn vertuhai-launch "$bin_dir/claude-code-tui-launch"
+rm -f -- "$applications_dir/claude-code-tui.desktop" \
+    "$data_dir/icons/hicolor/scalable/apps/claude-code-tui.svg" \
+    "$data_dir/fonts/claude-code-tui/cct-agents.ttf" \
+    "$data_dir/fonts/claude-code-tui/cct-agents.LICENSE"
+rmdir -- "$data_dir/fonts/claude-code-tui" 2>/dev/null || true
+python3 - "$launcher" "$applications_dir/vertuhai.desktop" <<'PY'
 from pathlib import Path
 import sys
 launcher, desktop = sys.argv[1:]
@@ -82,18 +91,19 @@ launcher, desktop = sys.argv[1:]
 quoted = '"' + ''.join('\\' + c if c in '\\"`$' else c for c in launcher) + '"'
 quoted = quoted.replace('\\', '\\\\').replace('%', '%%').replace('\n', '\\n').replace('\r', '\\r')
 Path(desktop).write_text('[Desktop Entry]\n'
-    'Type=Application\nName=Claude Code TUI\n'
+    'Type=Application\nName=VertuhAI\n'
     'Comment=Claude Code chats and Markdown notes\n'
     'Comment[ru]=Чаты Claude Code и Markdown-заметки\n'
-    f'Exec={quoted}\nIcon=claude-code-tui\n'
+    f'Exec={quoted}\nIcon=vertuhai\n'
     'Terminal=false\nCategories=Development;\n'
     'Keywords=Claude;AI;TUI;Notes;\n', encoding='utf-8')
 Path(desktop).chmod(0o644)
 PY
 if command -v desktop-file-validate >/dev/null; then
-    desktop-file-validate "$applications_dir/claude-code-tui.desktop"
+    desktop-file-validate "$applications_dir/vertuhai.desktop"
 fi
 if command -v update-desktop-database >/dev/null; then
     update-desktop-database "$applications_dir"
 fi
-printf 'Установлено: Claude Code TUI\nЯрлык: %s\n' "$applications_dir/claude-code-tui.desktop"
+say "Установлено: VertuhAI. Команда: vertuhai" "Installed: VertuhAI. Command: vertuhai"
+say "Ярлык: $applications_dir/vertuhai.desktop" "Menu entry: $applications_dir/vertuhai.desktop"

@@ -9,6 +9,7 @@ use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap}
 use crate::app::{App, FocusPanel, SidebarRow};
 use crate::new_chat::{NewChatDialog, display_path};
 use crate::notes::NotesManager;
+use crate::open_chats::Row;
 use crate::pty::OpenSession;
 use crate::theme::Theme;
 
@@ -123,10 +124,15 @@ fn render_limits(
     // A short panel has room for one line per agent only.
     let compact = limits.height < 9;
     let divided = limits.height >= 11;
-    let mut bars = vec![("Контекст".to_owned(), usage.percentages[0], None, None)];
+    let mut bars = vec![(
+        tr!("Контекст", "Context").to_owned(),
+        usage.percentages[0],
+        None,
+        None,
+    )];
     if !compact {
         for (codex, (used, stored)) in [false, true].into_iter().zip(&agents) {
-            for (index, window) in ["5ч", "7д"].into_iter().enumerate() {
+            for (index, window) in [tr!("5ч", "5h"), tr!("7д", "7d")].into_iter().enumerate() {
                 let reset = used[index].and(stored.reset(index)).map(|reset| {
                     let left = crate::events::until(reset, now);
                     match crate::events::local_reset(reset).filter(|_| limits.width >= 58) {
@@ -140,7 +146,7 @@ fn render_limits(
     }
     let show_reset = limits.width >= 33 && bars.iter().any(|(_, _, reset, _)| reset.is_some());
     let prefix = if limits.width >= 42 {
-        " сброс через "
+        tr!(" сброс через ", " resets in ")
     } else {
         " ↻ "
     };
@@ -153,8 +159,8 @@ fn render_limits(
     let value_style = theme.usage_value();
     let mut lines = Vec::new();
     for (label, value) in [
-        (" Модель    ", usage.model.as_deref()),
-        (" Глубина   ", usage.effort.as_deref()),
+        (tr!(" Модель    ", " Model     "), usage.model.as_deref()),
+        (tr!(" Глубина   ", " Effort    "), usage.effort.as_deref()),
     ] {
         let mut line = Line::from(label);
         line.push_span(match value {
@@ -206,7 +212,10 @@ fn render_limits(
             let mut line = Line::from(" ");
             line.extend(agent_label(codex, "", theme));
             line.push_span(" ");
-            for (label, value) in ["5ч ", " · 7д "].into_iter().zip(used) {
+            for (label, value) in [tr!("5ч ", "5h "), tr!(" · 7д ", " · 7d ")]
+                .into_iter()
+                .zip(used)
+            {
                 line.push_span(label);
                 line.push_span(match value {
                     Some(value) => {
@@ -225,9 +234,9 @@ fn render_limits(
             .iter()
             .any(|(used, _)| used.iter().any(Option::is_some));
     let title = if known {
-        "Лимиты · использовано"
+        tr!("Лимиты · использовано", "Limits · used")
     } else {
-        "Лимиты · нет данных CLI"
+        tr!("Лимиты · нет данных CLI", "Limits · no data from the CLI")
     };
     frame.render_widget(
         Paragraph::new(lines).block(
@@ -260,7 +269,7 @@ fn render_monitor(
         .map(|(name, secs)| {
             Line::from(vec![
                 Span::styled(" ● ", theme.session_icon(true)),
-                Span::raw(format!("{secs}с · {name}")),
+                Span::raw(trf!("{secs}с · {name}", "{secs}s · {name}")),
             ])
         })
         .collect();
@@ -268,12 +277,15 @@ fn render_monitor(
     let capacity = usize::from(agents.height.saturating_sub(2));
     *scroll = (*scroll).min(count.saturating_sub(capacity).min(u16::MAX as usize) as u16);
     if count == 0 {
-        entries.push(Line::from(" Нет активных агентов"));
+        entries.push(Line::from(tr!(
+            " Нет активных агентов",
+            " No active agents"
+        )));
     }
     frame.render_widget(
         Paragraph::new(entries)
             .scroll((*scroll, 0))
-            .block(block(format!("Агенты · {count}"))),
+            .block(block(trf!("Агенты · {count}", "Agents · {count}"))),
         agents,
     );
 }
@@ -298,10 +310,18 @@ pub fn render(
         .constraints([Constraint::Min(3), Constraint::Length(1)])
         .split(frame.area());
     let columns = columns(frame.area(), &app.layout());
+    let open_rows = crate::open_chats::rows(app, open_sessions);
+    let grouped = matches!(open_rows.first(), Some(Row::Project { .. }));
+    // Headings need room, but projects keep at least two thirds of the column.
+    let open_height = if grouped {
+        (open_rows.len() as u16 + 2).clamp(6, (columns[0].height / 3).max(6))
+    } else {
+        6
+    };
     let mut left_areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints(if app.layout().projects_percent == 0 {
-            [Constraint::Min(3), Constraint::Length(6)]
+            [Constraint::Min(3), Constraint::Length(open_height)]
         } else {
             [
                 Constraint::Percentage(app.layout().projects_percent.clamp(20, 85)),
@@ -371,15 +391,16 @@ pub fn render(
             SidebarRow::ShowMore(path) => {
                 let remaining = app.hidden_chats(path);
                 ListItem::new(Line::from(Span::styled(
-                    format!(
+                    trf!(
                         "    … Показать ещё {} · осталось {remaining}",
+                        "    … Show {} more · {remaining} left",
                         remaining.min(10)
                     ),
                     theme.project_icon(),
                 )))
             }
             SidebarRow::ShowLess(_) => ListItem::new(Line::from(Span::styled(
-                "    ▴ Показать меньше",
+                tr!("    ▴ Показать меньше", "    ▴ Show less"),
                 theme.project_icon(),
             ))),
             SidebarRow::Session(index) => {
@@ -442,10 +463,11 @@ pub fn render(
 
     let mut list_state = ListState::default().with_selected(app.selected_row);
     let sidebar_title = if app.renaming {
-        format!("Новое название: {}", app.input_buffer)
+        trf!("Новое название: {}", "New name: {}", app.input_buffer)
     } else if app.selecting_model {
-        format!(
+        trf!(
             "Модель {} (пусто = default): {}",
+            "{} model (empty = default): {}",
             if app.editing_codex_model {
                 "Codex"
             } else {
@@ -454,9 +476,13 @@ pub fn render(
             app.input_buffer
         )
     } else if app.searching || !app.search_query.is_empty() {
-        format!("Поиск: {}", app.search_query)
+        trf!("Поиск: {}", "Search: {}", app.search_query)
     } else {
-        "Проекты · f поиск · n новый чат".to_owned()
+        tr!(
+            "Проекты · f поиск · n новый чат",
+            "Projects · f search · n new chat"
+        )
+        .to_owned()
     };
     let sidebar = List::new(items)
         .highlight_style(theme.panel_selection(app.focused_panel == FocusPanel::Projects))
@@ -468,13 +494,18 @@ pub fn render(
 
     let open_items: Vec<ListItem> = if open_sessions.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
-            "Пока нет открытых чатов",
+            tr!("Пока нет открытых чатов", "No open chats yet"),
             theme.history_icon(),
         )))]
     } else {
-        open_sessions
+        open_rows
             .iter()
-            .map(|session| {
+            .map(|row| {
+                let (index, under_task) = match row {
+                    Row::Project { .. } | Row::Task(_) => return heading_item(row, theme),
+                    Row::Chat(index, under_task) => (*index, *under_task),
+                };
+                let session = &open_sessions[index];
                 let (icon, style) = if app.activity.unread.contains(&session.id) {
                     ("◆", theme.project_icon())
                 } else if session.active {
@@ -484,7 +515,9 @@ pub fn render(
                 } else {
                     ("×", theme.stopped_icon())
                 };
-                let label = if session.active {
+                let label = if grouped {
+                    chat_name(session).to_owned()
+                } else if session.active {
                     active_tab(session)
                 } else {
                     format!(
@@ -494,6 +527,11 @@ pub fn render(
                     )
                 };
                 ListItem::new(Line::from(vec![
+                    Span::raw(match (grouped, under_task) {
+                        (false, _) => "",
+                        (true, false) => "  ",
+                        (true, true) => "    ",
+                    }),
                     Span::styled(format!("{icon} "), style),
                     agent_icon(crate::codex::is_codex(&session.id)),
                     Span::raw(" "),
@@ -527,14 +565,30 @@ pub fn render(
             })
             .collect()
     };
-    let mut open_state =
-        ListState::default().with_selected(open_sessions.iter().position(|session| session.active));
+    let mut open_state = ListState::default().with_selected(
+        open_rows
+            .iter()
+            .position(|row| matches!(row, Row::Chat(index, _) if open_sessions[*index].active)),
+    );
+    let waiting = open_sessions
+        .iter()
+        .filter(|session| crate::open_chats::waiting(app, session))
+        .count();
+    let open_title = if waiting > 0 {
+        trf!(
+            "3 · Открытые чаты · ждут {waiting}: Alt+W",
+            "3 · Open chats · waiting {waiting}: Alt+W"
+        )
+    } else {
+        tr!(
+            "3 · Открытые чаты · ↑/↓ выбрать",
+            "3 · Open chats · ↑/↓ select"
+        )
+        .to_owned()
+    };
     let open_list = List::new(open_items)
         .highlight_style(theme.panel_selection(app.focused_panel == FocusPanel::OpenSessions))
-        .block(
-            panel_block(theme, app.focused_panel == FocusPanel::OpenSessions)
-                .title("3 · Открытые чаты · ↑/↓ выбрать"),
-        );
+        .block(panel_block(theme, app.focused_panel == FocusPanel::OpenSessions).title(open_title));
     frame.render_stateful_widget(open_list, left_areas[1], &mut open_state);
 
     let monitor_width = frame.area().right().saturating_sub(chat_area.right());
@@ -564,23 +618,39 @@ pub fn render(
     {
         Some((index, session)) => vec![
             Line::from(Span::styled(app.display_title(index), theme.active_chat())),
-            Line::from(format!("Проект: {}", session.project_path.display())),
-            Line::from(format!("Сессия: {}", session.id)),
+            Line::from(trf!(
+                "Проект: {}",
+                "Project: {}",
+                session.project_path.display()
+            )),
+            Line::from(trf!("Сессия: {}", "Session: {}", session.id)),
             Line::from(format!(
                 "Git: {}",
                 session.git_branch.as_deref().unwrap_or("—")
             )),
             Line::from(""),
-            Line::from("Нажмите Enter или o, чтобы открыть CLI-сессию."),
+            Line::from(tr!(
+                "Нажмите Enter или o, чтобы открыть CLI-сессию.",
+                "Press Enter or o to open the CLI session."
+            )),
         ],
         None => vec![
             Line::from(if app.sessions.is_empty() {
-                "Нажмите n в списке или Alt+N, чтобы создать новый чат."
+                tr!(
+                    "Нажмите n в списке или Alt+N, чтобы создать новый чат.",
+                    "Press n in the list or Alt+N to start a new chat."
+                )
             } else {
-                "Выберите чат в списке и нажмите Enter."
+                tr!(
+                    "Выберите чат в списке и нажмите Enter.",
+                    "Select a chat in the list and press Enter."
+                )
             }),
             Line::from(""),
-            Line::from("Папка выбирается в окне нового чата. Alt+Q - выход."),
+            Line::from(tr!(
+                "Папка выбирается в окне нового чата. Alt+Q - выход.",
+                "The new chat window asks for a folder. Alt+Q quits."
+            )),
         ],
     };
     let chat_title = active
@@ -596,7 +666,7 @@ pub fn render(
                 active_tab(session)
             )
         })
-        .unwrap_or_else(|| "Чат".to_owned());
+        .unwrap_or_else(|| tr!("Чат", "Chat").to_owned());
     let chat_widget = if active_title.is_some() {
         Paragraph::new(process_lines.to_vec())
     } else {
@@ -625,9 +695,13 @@ pub fn render(
             .active_path()
             .map(|path| {
                 let name = path.file_name().map(Path::new).unwrap_or(&path);
-                format!("✎ Заметка · {} · Alt+↓", display_path(name))
+                trf!(
+                    "✎ Заметка · {} · Alt+↓",
+                    "✎ Note · {} · Alt+↓",
+                    display_path(name)
+                )
             })
-            .unwrap_or_else(|| "✎ Заметка · Alt+↓".to_owned());
+            .unwrap_or_else(|| tr!("✎ Заметка · Alt+↓", "✎ Note · Alt+↓").to_owned());
         frame.render_widget(
             Paragraph::new(notes.lines()).block(
                 panel_block(theme, app.focused_panel == FocusPanel::Notes)
@@ -686,8 +760,9 @@ pub fn render(
                     .block(
                         Block::bordered()
                             .border_style(theme.focused_border(true))
-                            .title(format!(
+                            .title(trf!(
                                 "{}: {} · {} · Esc закрыть",
+                                "{}: {} · {} · Esc close",
                                 dialog.title(),
                                 dialog.query,
                                 dialog.hint
@@ -736,7 +811,10 @@ fn render_message(frame: &mut Frame, dialog: &crate::workspace::Popup, popup: Re
         .border_style(theme.focused_border(true))
         .title(format!("{}: {task}", dialog.title()))
         .title_bottom(if dialog.hint.is_empty() {
-            "Enter запустить · Alt+Enter новая строка · Esc отмена"
+            tr!(
+                "Enter запустить · Alt+Enter новая строка · Esc отмена",
+                "Enter start · Alt+Enter new line · Esc cancel"
+            )
         } else {
             &dialog.hint
         });
@@ -793,7 +871,7 @@ fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (
             w,
             h,
         );
-        let choices: Vec<Line> = [("D / В", false), ("X / Ч", true)]
+        let choices: Vec<Line> = [(tr!("D / В", "D"), false), (tr!("X / Ч", "X"), true)]
             .into_iter()
             .map(|(key, codex)| {
                 let mut spans = vec![
@@ -817,7 +895,10 @@ fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (
             Paragraph::new(choices).block(
                 Block::bordered()
                     .border_style(theme.panel_border())
-                    .title("Агент · буква или ↑/↓, Enter · Esc"),
+                    .title(tr!(
+                        "Агент · буква или ↑/↓, Enter · Esc",
+                        "Agent · letter or ↑/↓, Enter · Esc"
+                    )),
             ),
             popup,
         );
@@ -826,11 +907,11 @@ fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (
     let popup = centered_rect(86, 86, frame.area());
     let block = Block::bordered()
         .title(if dialog.codex {
-            "Новый чат · Codex"
+            tr!("Новый чат · Codex", "New chat · Codex")
         } else if dialog.browser.is_some() {
-            "Новый чат · выбор папки"
+            tr!("Новый чат · выбор папки", "New chat · choose a folder")
         } else {
-            "Новый чат · проекты"
+            tr!("Новый чат · проекты", "New chat · projects")
         })
         .border_style(theme.focused_border(true))
         .title_style(theme.panel_title());
@@ -846,7 +927,10 @@ fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (
         ])
         .split(inner);
     let (heading, items, selected, hints) = if let Some(browser) = &dialog.browser {
-        let mut items = vec![ListItem::new("✓  Использовать эту папку и начать чат")];
+        let mut items = vec![ListItem::new(tr!(
+            "✓  Использовать эту папку и начать чат",
+            "✓  Use this folder and start a chat"
+        ))];
         if browser.has_parent() {
             items.push(ListItem::new("  .. (на уровень выше)"));
         }
@@ -861,7 +945,10 @@ fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (
             display_path(&browser.directory),
             items,
             browser.selected,
-            "↑/↓ выбор · Enter/→ открыть · ←/Backspace вверх · Space начать чат · Esc назад",
+            tr!(
+                "↑/↓ выбор · Enter/→ открыть · ←/Backspace вверх · Space начать чат · Esc назад",
+                "↑/↓ select · Enter/→ open · ←/Backspace up · Space start chat · Esc back"
+            ),
         )
     } else {
         let mut items: Vec<_> = dialog
@@ -875,16 +962,34 @@ fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (
                 )))
             })
             .collect();
-        items.push(ListItem::new("+  Выбрать другую папку…"));
+        items.push(ListItem::new(tr!(
+            "+  Выбрать другую папку…",
+            "+  Choose another folder…"
+        )));
         (
             dialog
                 .projects
                 .get(dialog.selected)
-                .map(|path| format!("Папка нового чата: {}", display_path(path)))
-                .unwrap_or_else(|| "Выберите другую папку через браузер каталогов".to_owned()),
+                .map(|path| {
+                    trf!(
+                        "Папка нового чата: {}",
+                        "New chat folder: {}",
+                        display_path(path)
+                    )
+                })
+                .unwrap_or_else(|| {
+                    tr!(
+                        "Выберите другую папку через браузер каталогов",
+                        "Choose another folder in the directory browser"
+                    )
+                    .to_owned()
+                }),
             items,
             dialog.selected,
-            "↑/↓ выбор · Enter чат · Alt+W/Ц чат в новом worktree · Tab/→ браузер · Esc отмена",
+            tr!(
+                "↑/↓ выбор · Enter чат · Alt+W/Ц чат в новом worktree · Tab/→ браузер · Esc отмена",
+                "↑/↓ select · Enter chat · Alt+W chat in a new worktree · Tab/→ browser · Esc cancel"
+            ),
         )
     };
     frame.render_widget(Paragraph::new(heading).wrap(Wrap { trim: false }), areas[0]);
@@ -949,34 +1054,73 @@ pub fn flow_keys(frame: &mut Frame, app: &App, theme: Theme) {
     let search = app.popup.as_ref().is_some_and(|p| p.search.is_some());
     let mut keys = if search {
         vec![
-            ("F / А", "Группа задачи / все чаты"),
-            ("C / С", "Копировать /z-flow"),
+            (
+                tr!("F / А", "F"),
+                tr!("Группа задачи / все чаты", "Task group / all chats"),
+            ),
+            (tr!("C / С", "C"), tr!("Копировать /z-flow", "Copy /z-flow")),
         ]
     } else {
         vec![
-            ("D / В", "Продолжить в Claude"),
-            ("X / Ч", "Продолжить в Codex"),
-            ("Shift+D / В", "В Claude со своим сообщением"),
-            ("Shift+X / Ч", "В Codex со своим сообщением"),
-            ("S / Ы", "Все задачи"),
+            (
+                tr!("D / В", "D"),
+                tr!("Продолжить в Claude", "Continue in Claude"),
+            ),
+            (
+                tr!("X / Ч", "X"),
+                tr!("Продолжить в Codex", "Continue in Codex"),
+            ),
+            (
+                tr!("Shift+D / В", "Shift+D"),
+                tr!(
+                    "В Claude со своим сообщением",
+                    "To Claude with your own message"
+                ),
+            ),
+            (
+                tr!("Shift+X / Ч", "Shift+X"),
+                tr!(
+                    "В Codex со своим сообщением",
+                    "To Codex with your own message"
+                ),
+            ),
+            (tr!("S / Ы", "S"), tr!("Все задачи", "All tasks")),
         ]
     };
     if app.popup.is_none() {
-        keys.push(("N / Т", "Новый чат · выбор агента"));
-        keys.push(("T / Е", "Открытые чаты"));
-        keys.push(("R / К", "Ревью в Codex / разбор в Claude"));
-        keys.push(("Shift+R / К", "Ревью со своим сообщением"));
-        keys.push(("B / И", "Привязать чат к задаче"));
         keys.push((
-            "A / Ф",
+            tr!("N / Т", "N"),
+            tr!("Новый чат · выбор агента", "New chat · choose the agent"),
+        ));
+        keys.push((tr!("T / Е", "T"), tr!("Открытые чаты", "Open chats")));
+        keys.push((
+            tr!("R / К", "R"),
+            tr!(
+                "Ревью в Codex / разбор в Claude",
+                "Review in Codex / triage in Claude"
+            ),
+        ));
+        keys.push((
+            tr!("Shift+R / К", "Shift+R"),
+            tr!("Ревью со своим сообщением", "Review with your own message"),
+        ));
+        keys.push((
+            tr!("B / И", "B"),
+            tr!("Привязать чат к задаче", "Link the chat to a task"),
+        ));
+        keys.push((
+            tr!("A / Ф", "A"),
             if app.armed.is_some() {
-                "Отменить автоперенос"
+                tr!("Отменить автоперенос", "Cancel auto handoff")
             } else {
-                "Автоперенос активного чата"
+                tr!(
+                    "Автоперенос активного чата",
+                    "Auto handoff of the active chat"
+                )
             },
         ));
     }
-    keys.push(("Esc", "Закрыть"));
+    keys.push(("Esc", tr!("Закрыть", "Close")));
     let area = frame.area();
     let w = area.width.min(48);
     let h = area.height.min(keys.len() as u16 + 2);
@@ -999,7 +1143,7 @@ pub fn flow_keys(frame: &mut Frame, app: &App, theme: Theme) {
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::bordered()
-                .title(" Меню · Alt+Space ")
+                .title(tr!(" Меню · Alt+Space ", " Menu · Alt+Space "))
                 .border_style(theme.focused_border(true)),
         ),
         rect,
@@ -1025,14 +1169,57 @@ fn centered_rect(width_percent: u16, height_percent: u16, area: Rect) -> Rect {
         .split(vertical[1])[1]
 }
 
-fn active_tab(session: &OpenSession) -> String {
-    let project = project_name(&session.project_path);
-    let title = if session.title == format!("Новый чат · {project}") {
-        "Новый чат"
+/// The title without the project, which a new chat repeats in its own title.
+pub(crate) fn chat_name(session: &OpenSession) -> &str {
+    // The language may have been switched since the chat was started.
+    let new = session
+        .title
+        .strip_prefix("Новый чат · ")
+        .or_else(|| session.title.strip_prefix("New chat · "));
+    if new == Some(project_name(&session.project_path).as_str()) {
+        tr!("Новый чат", "New chat")
     } else {
         &session.title
-    };
-    format!("[{project}] {title}")
+    }
+}
+
+fn active_tab(session: &OpenSession) -> String {
+    format!(
+        "[{}] {}",
+        project_name(&session.project_path),
+        chat_name(session)
+    )
+}
+
+/// A project or task heading in the lists of open chats.
+pub(crate) fn heading_item(row: &Row, theme: Theme) -> ListItem<'static> {
+    ListItem::new(match row {
+        Row::Project {
+            name,
+            chats,
+            waiting,
+        } => {
+            let mut spans = vec![Span::styled(
+                format!("{name} · {chats}"),
+                theme.project_heading(),
+            )];
+            if *waiting > 0 {
+                spans.push(Span::styled(
+                    trf!(" · ждут {waiting}", " · waiting {waiting}"),
+                    theme.project_icon(),
+                ));
+            }
+            Line::from(spans)
+        }
+        Row::Task(slug) => Line::from(Span::styled(
+            format!(
+                "  {}",
+                slug.as_deref().unwrap_or(tr!("без задачи", "no task"))
+            ),
+            theme.project_icon(),
+        )),
+        Row::Chat(..) => Line::default(),
+    })
 }
 
 pub(crate) fn project_name(path: &Path) -> String {
@@ -1046,7 +1233,7 @@ pub(crate) fn project_name(path: &Path) -> String {
     }
     path.file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or_else(|| path.to_str().unwrap_or("Проект"))
+        .unwrap_or_else(|| path.to_str().unwrap_or(tr!("Проект", "Project")))
         .to_owned()
 }
 

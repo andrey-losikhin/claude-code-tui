@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub codex: Option<crate::codex::Snapshot>,
     pub id: String,
@@ -93,7 +93,6 @@ struct CachedLog {
     modified: SystemTime,
     // Device and inode: a file replaced under the same name is another log.
     file_id: (u64, u64),
-    hint: Option<PathBuf>,
     binding: Option<String>,
     // End of the last complete line, where reading resumes.
     offset: u64,
@@ -104,6 +103,20 @@ struct CachedLog {
 }
 
 impl CachedLog {
+    fn matches(&self, metadata: &fs::Metadata, bound: Option<&str>) -> bool {
+        self.file_id == (metadata.dev(), metadata.ino()) && self.binding.as_deref() == bound
+    }
+
+    // The project hint changes often and is not a part of the parse state.
+    fn session(&self, path: &Path, hint: Option<&Path>) -> Option<Session> {
+        self.partial.as_ref().unwrap_or(&self.parser).finish(
+            path,
+            hint,
+            self.binding.as_deref(),
+            self.modified,
+        )
+    }
+
     fn tail_matches(&self, file: &mut fs::File) -> bool {
         let mut found = vec![0; self.tail.len()];
         file.seek(SeekFrom::Start(self.offset - self.tail.len() as u64))
@@ -164,7 +177,7 @@ thread_local! {
     static STAGE_CACHE: RefCell<HashMap<StageKey, CachedStage>> = RefCell::new(HashMap::new());
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct ScanResult {
     pub sessions: Vec<Session>,
     pub unreadable_files: usize,
@@ -245,19 +258,6 @@ impl HistoryScanner {
             results,
             pending: false,
         }
-    }
-
-    // Only before the event loop starts: populate the sidebar using this worker's cache.
-    pub fn initial_scan(
-        &mut self,
-        root: PathBuf,
-        hints: HashMap<String, PathBuf>,
-        bindings: HashMap<String, String>,
-    ) -> io::Result<ScanResult> {
-        self.request(root, hints, bindings);
-        let result = self.results.recv().map_err(io::Error::other)?;
-        self.pending = false;
-        result
     }
 
     pub fn request(
@@ -595,6 +595,20 @@ fn read_source(
     bound: Option<&str>,
     codex: bool,
 ) -> io::Result<Option<Session>> {
+    // Most logs do not change between scans, so they are not even opened.
+    let stat = fs::symlink_metadata(path)?;
+    let cached = HISTORY_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        let log = cache.get(path).filter(|log| {
+            log.matches(&stat, bound)
+                && log.len == stat.len()
+                && stat.modified().is_ok_and(|time| time == log.modified)
+        })?;
+        Some(log.session(path, project_hint))
+    });
+    if let Some(session) = cached {
+        return Ok(session);
+    }
     let mut file = fs::File::open(path)?;
     let metadata = file.metadata()?;
     let updated_at = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -603,11 +617,7 @@ fn read_source(
     // Taken out of the cache, so that a failed read leaves no half-updated entry.
     let cached = HISTORY_CACHE
         .with(|cache| cache.borrow_mut().remove(path))
-        .filter(|log| {
-            log.file_id == file_id
-                && log.hint.as_deref() == project_hint
-                && log.binding.as_deref() == bound
-        });
+        .filter(|log| log.matches(&metadata, bound));
     let log = match cached {
         Some(log) if log.len == len && log.modified == updated_at => log,
         cached => {
@@ -617,7 +627,6 @@ fn read_source(
                     len: 0,
                     modified: updated_at,
                     file_id,
-                    hint: project_hint.map(Path::to_path_buf),
                     binding: bound.map(str::to_owned),
                     offset: 0,
                     tail: Vec::new(),
@@ -630,11 +639,7 @@ fn read_source(
             log
         }
     };
-    let session =
-        log.partial
-            .as_ref()
-            .unwrap_or(&log.parser)
-            .finish(path, project_hint, bound, updated_at);
+    let session = log.session(path, project_hint);
     HISTORY_CACHE.with(|cache| cache.borrow_mut().insert(path.to_owned(), log));
     Ok(session)
 }
@@ -1207,6 +1212,31 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(ready.try_recv().is_err());
+    }
+
+    #[test]
+    fn new_project_hint_does_not_reread_the_log() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("chat.jsonl"),
+            row(serde_json::json!({"sessionId":"chat","customTitle":"T"})),
+        )
+        .unwrap();
+        assert!(
+            scan_history(&root, &HashMap::new())
+                .unwrap()
+                .sessions
+                .is_empty()
+        );
+        READ_BYTES.set(0);
+        for project in ["/first", "/second"] {
+            let hints = HashMap::from([("chat".to_owned(), PathBuf::from(project))]);
+            let result = scan_history(&root, &hints).unwrap();
+            assert_eq!(result.sessions[0].project_path, Path::new(project));
+        }
+        assert_eq!(READ_BYTES.get(), 0);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
