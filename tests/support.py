@@ -16,6 +16,9 @@ import uuid
 REPO = Path(__file__).resolve().parents[1]
 BINARY = REPO / "target/debug/claude-code-tui"
 
+# Tests may run inside the TUI itself, which exports this to its children.
+os.environ.pop('CCT_AGENT_ICONS', None)
+
 
 class Tui:
     def __init__(self, env):

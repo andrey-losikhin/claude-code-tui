@@ -157,7 +157,7 @@ impl Panel {
                 ratatui::text::Line::from(vec![
                     format!("{marker} ").into(),
                     crate::ui::agent_icon(crate::codex::is_codex(&s.id)),
-                    format!("  {project} · {}", s.title).into(),
+                    format!(" {project} · {}", s.title).into(),
                 ])
             });
             let title = format!(" Чаты {}/{} ", selected.map_or(0, |i| i + 1), rows.len());
