@@ -4,6 +4,10 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Copy wrapped chat text as whole paragraphs whatever character a row starts with, and drop quote bars from replies that open with a quote and from nested quotes.
+
+- Keep the interface responsive while copying: the clipboard program runs in the background and queued mouse motion no longer redraws every step.
+
 - Use a terminal icon with a translucent ASCII eye in the desktop launcher.
 
 - Mark limits with the Claude and Codex icons instead of names when the icon font is active, and light at least one bar cell for any use.

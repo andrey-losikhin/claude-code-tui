@@ -109,6 +109,16 @@ os.execv('/usr/bin/nvim',['nvim','--clean']+sys.argv[1:])
         copied(mouse(50,7,4)+mouse(57,7,36)+mouse(57,7,4,True), '│ Привет')
         copied(click(53,7)*2, 'Привет')
         copied(click(53,7), 'Привет мир\nВторая строка')
+        # A slow clipboard program must not freeze the interface.
+        fast=copier.read_text()
+        copier.write_text(fast.replace('import os,sys,json','import os,sys,json,time\ntime.sleep(3)'))
+        count=len(records(clipboard))
+        tui.send(click(53,7)*2)
+        tui.send(b'\x1bh')
+        tui.wait(lambda: any('Alt+H' in row for row in screen(tui)))
+        assert len(records(clipboard))==count, 'interface waited for the clipboard program'
+        tui.send(b'\x1b')
+        tui.wait(lambda: len(records(clipboard))==count+1)
         # Terminal clipboard fallback contains precisely the same selected text.
         copier.write_text('#!/usr/bin/python3\nraise SystemExit(1)\n')
         start=len(tui.data)

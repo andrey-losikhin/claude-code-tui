@@ -24,13 +24,95 @@ pub struct CopyBlock {
 }
 
 fn quote(line: &str) -> bool {
+    let line = line.trim_start();
     let Some(rest) = line
-        .trim_start()
+        .strip_prefix(['●', '⏺', '•'])
+        .map_or(line, str::trim_start)
         .strip_prefix(['│', '┃', '▎', '▏', '▌', '▍'])
     else {
         return false;
     };
     (rest.is_empty() || rest.starts_with(' ')) && !rest.contains(['│', '┃', '┆', '┊'])
+}
+
+/// How one screen row was laid out, to tell a soft wrap from a real line break.
+pub(super) struct Row {
+    pub quote: Option<(u16, u16)>,
+    text: String,
+    indent: u16,
+    end: u16,
+    /// Columns where the paragraph starts and where its continuation rows start.
+    first: u16,
+    hang: u16,
+    item: bool,
+}
+
+impl Row {
+    pub fn continue_paragraph(&mut self, previous: &Row) {
+        (self.first, self.hang, self.item) = (previous.first, previous.hang, previous.item);
+    }
+
+    /// Claude breaks a row only when the next word does not fit in the terminal.
+    pub fn continues(&self, previous: &Row, cols: u16) -> bool {
+        let quoted = match (previous.quote, self.quote) {
+            (Some((_, before)), Some((_, now))) if now <= before => true,
+            (None, None) => false,
+            _ => return false,
+        };
+        let Some(word) = self.text.split_whitespace().next() else {
+            return false;
+        };
+        let (last, cols) = (usize::from(previous.end), usize::from(cols));
+        // Allow a right margin of two columns; nested quotes wrap earlier by the inner bars.
+        let margin = 3 + previous
+            .quote
+            .map_or(0, |(_, depth)| usize::from(depth - 1) * 2);
+        if previous.text.is_empty()
+            || last + word.chars().count() + margin < cols
+            || cols.saturating_sub(last) > (cols / 3).max(20)
+        {
+            return false;
+        }
+        // A quoted list has no hanging indent; a nested quote loses its inner bar.
+        let nested = previous.quote.map(|(_, depth)| depth) != self.quote.map(|(_, depth)| depth);
+        let left = if quoted {
+            previous.first
+        } else {
+            previous.hang
+        };
+        if !nested && !(left..=previous.hang + 2).contains(&self.indent) {
+            return false;
+        }
+        // A dash can also continue a sentence, but not inside a list or at another indent.
+        if self.item && (previous.item || self.indent != previous.hang) {
+            return false;
+        }
+        let border = |c: char| ('\u{2500}'..='\u{259f}').contains(&c);
+        if previous.text.contains(border) || self.text.contains(border) {
+            return false;
+        }
+        quoted
+            || previous.text.split_whitespace().nth(2).is_some()
+                && !previous.text.contains("  ")
+                && !self.text.contains("  ")
+                && !previous.text.contains(" = ")
+                && !previous
+                    .text
+                    .ends_with(['{', '}', '(', '[', ';', '\\', '|'])
+                && !self
+                    .text
+                    .starts_with(['{', '}', '●', '⏺', '•', '❯', '›', '⎿'])
+    }
+}
+
+/// Width of a list, message or prompt marker with its trailing space.
+fn marker(text: &str) -> Option<u16> {
+    let (mark, _) = text.split_once(' ')?;
+    let number = mark
+        .strip_suffix(['.', ')'])
+        .is_some_and(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()));
+    (number || matches!(mark, "-" | "*" | "•" | "●" | "⏺" | "❯" | "›"))
+        .then(|| mark.chars().count() as u16 + 1)
 }
 
 fn numbered(line: &str) -> Option<(u32, &str)> {
@@ -99,8 +181,40 @@ fn blocks(lines: &[String]) -> Vec<CopyBlock> {
 }
 
 impl DragSelection {
+    pub(super) fn layout(&self, row: u16) -> Row {
+        let quote = self.quote_prefix(row);
+        let cols = self.screen.size.1;
+        let filled = |col: &u16| {
+            self.screen.cell(row, *col).is_some_and(|cell| {
+                cell.is_wide_continuation() || !cell.contents().trim().is_empty()
+            })
+        };
+        let start = quote.map_or(0, |(end, _)| end);
+        let indent = (start..cols).find(filled).unwrap_or(start);
+        let end = (indent..cols)
+            .rev()
+            .find(filled)
+            .map_or(indent, |col| col + 1);
+        let text = self.columns_text(row, indent..end);
+        let marker = marker(&text);
+        Row {
+            quote,
+            indent,
+            end,
+            first: indent,
+            hang: indent + marker.unwrap_or(0),
+            // Message and prompt markers do not start a list.
+            item: marker.is_some() && !text.starts_with(['●', '⏺', '❯', '›']),
+            text,
+        }
+    }
+
     fn row_text(&self, row: u16) -> String {
-        (0..self.screen.size.1)
+        self.columns_text(row, 0..self.screen.size.1)
+    }
+
+    fn columns_text(&self, row: u16, columns: std::ops::Range<u16>) -> String {
+        columns
             .filter_map(|col| self.screen.cell(row, col))
             .filter(|cell| !cell.is_wide_continuation())
             .map(|cell| {
@@ -222,14 +336,6 @@ impl PtyManager {
         };
         self.highlight(selection);
         Some(text)
-    }
-
-    pub fn clipboard_done(&mut self, success: bool) {
-        if !success {
-            self.flash = None;
-        } else if let Some((at, _)) = &mut self.flash {
-            *at = Instant::now();
-        }
     }
 
     pub fn expire_copy(&mut self) -> bool {

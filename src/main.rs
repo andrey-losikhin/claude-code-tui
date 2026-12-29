@@ -110,11 +110,33 @@ fn main() -> io::Result<()> {
         }
     });
     let mut inputs = None;
+    let clipboard = Clipboard::new();
     let mut perf = project::Performance::default();
     let mut codex_events = Vec::new();
     while !app.should_quit {
         redraw |= processes.expire_copy();
         redraw |= output_viewer.expire_copy();
+        while let Ok(copied) = clipboard.results.try_recv() {
+            redraw = true;
+            let result = copied.finish();
+            if copied.command
+                && let Some(popup) = &mut app.popup
+            {
+                popup.hint = match result {
+                    Ok(true) => "Команда скопирована".into(),
+                    Ok(false) => "Команда отправлена через OSC 52".into(),
+                    Err(e) => format!("Ошибка копирования: {e}"),
+                };
+            } else {
+                app.status = match result {
+                    Ok(true) => "Выделенный текст чата скопирован".to_owned(),
+                    Ok(false) => {
+                        "Текст чата отправлен в буфер обмена терминала (OSC 52)".to_owned()
+                    }
+                    Err(error) => format!("Не удалось скопировать текст: {error}"),
+                };
+            }
+        }
         redraw |= tools.drain_output();
         tools.remove_stopped();
         redraw |= output_viewer.drain_output();
@@ -405,7 +427,7 @@ fn main() -> io::Result<()> {
             | output_viewer.take_fresh_output()
             | notes.take_fresh_output();
         // Keep dirty state until the frame is published. Drain queued keys without
-        // paying for a full draw per key, but keep rendering during sustained input.
+        // paying for a full draw per key or mouse motion, but keep rendering during sustained input.
         let refresh_ms = if app.popup.is_some() || notes.exit_requested {
             250
         } else {
@@ -529,7 +551,14 @@ fn main() -> io::Result<()> {
                 }
                 continue;
             }
-            key_pending = matches!(input, Event::Key(_));
+            key_pending = matches!(
+                input,
+                Event::Key(_)
+                    | Event::Mouse(crossterm::event::MouseEvent {
+                        kind: MouseEventKind::Drag(_) | MouseEventKind::Moved,
+                        ..
+                    })
+            );
             if let Some(panel) = &mut chat_panel {
                 if let Event::Key(key) = input {
                     if panel.key(key, &mut processes, &tools, &mut app) {
@@ -660,11 +689,11 @@ fn main() -> io::Result<()> {
                         search_query_sent.clear();
                     } else if let Some((path, slug)) = selected {
                         let codex = codex::is_codex(&state.rows[popup.selected].id);
-                        popup.hint = match flow::prompt(&path, &slug, codex, None)
-                            .and_then(|text| write_clipboard(&text))
-                        {
-                            Ok(true) => "Команда скопирована".into(),
-                            Ok(false) => "Команда отправлена через OSC 52".into(),
+                        popup.hint = match flow::prompt(&path, &slug, codex, None) {
+                            Ok(text) => {
+                                clipboard.copy(text, true);
+                                "Копирование…".into()
+                            }
                             Err(e) => format!("Ошибка копирования: {e}"),
                         };
                     } else {
@@ -1310,7 +1339,7 @@ fn main() -> io::Result<()> {
                     if handled {
                         if let Some(text) = text {
                             let _ = output_viewer.send_mouse(*mouse, bounds);
-                            copy_selection(&text, &mut app, &mut output_viewer);
+                            copy_selection(text, &clipboard, &mut output_viewer);
                         }
                         continue;
                     }
@@ -1475,7 +1504,7 @@ fn main() -> io::Result<()> {
                     {
                         if let Some(text) = processes.copy_block(chat_area, block) {
                             selected_fragment = Some(text.clone());
-                            copy_selection(&text, &mut app, &mut processes);
+                            copy_selection(text, &clipboard, &mut processes);
                         }
                         continue;
                     }
@@ -1485,7 +1514,7 @@ fn main() -> io::Result<()> {
                         if let Some(text) = text {
                             let _ = processes.send_mouse(mouse, chat_area);
                             selected_fragment = Some(text.clone());
-                            copy_selection(&text, &mut app, &mut processes);
+                            copy_selection(text, &clipboard, &mut processes);
                         }
                         continue;
                     }
@@ -1961,21 +1990,85 @@ struct OutputSnapshot {
     path: std::path::PathBuf,
 }
 
-fn copy_selection(text: &str, app: &mut app::App, source: &mut pty::PtyManager) {
+fn copy_selection(text: String, clipboard: &Clipboard, source: &mut pty::PtyManager) {
     if text.is_empty() {
-        source.clipboard_done(false);
-        return;
+        source.clear_selection();
+    } else {
+        clipboard.copy(text, false);
     }
-    let result = write_clipboard(text);
-    source.clipboard_done(result.is_ok());
-    app.status = match result {
-        Ok(true) => "Выделенный текст чата скопирован".to_owned(),
-        Ok(false) => "Текст чата отправлен в буфер обмена терминала (OSC 52)".to_owned(),
-        Err(error) => format!("Не удалось скопировать текст: {error}"),
-    };
 }
 
-fn write_clipboard(text: &str) -> io::Result<bool> {
+struct Copied {
+    text: String,
+    command: bool,
+    done: bool,
+}
+
+impl Copied {
+    /// Runs on the UI thread: OSC 52 must not split a frame being drawn.
+    fn finish(&self) -> io::Result<bool> {
+        use std::io::Write;
+        if !self.done {
+            let encoded = clipboard_base64(self.text.as_bytes());
+            let mut stdout = io::stdout().lock();
+            write!(stdout, "\x1b]52;c;{encoded}\x07")?;
+            stdout.flush()?;
+        }
+        Ok(self.done)
+    }
+}
+
+/// Copy programs can take a while to exit, so they never run on the UI thread.
+struct Clipboard {
+    jobs: Option<std::sync::mpsc::Sender<(String, bool)>>,
+    results: std::sync::mpsc::Receiver<Copied>,
+}
+
+impl Clipboard {
+    fn new() -> Self {
+        let ui = std::thread::current();
+        let (jobs, queue) = std::sync::mpsc::channel::<(String, bool)>();
+        let (sender, results) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (text, command) in queue {
+                let done = run_copy_program(&text);
+                if sender
+                    .send(Copied {
+                        text,
+                        command,
+                        done,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                ui.unpark();
+            }
+        });
+        Self {
+            jobs: Some(jobs),
+            results,
+        }
+    }
+
+    fn copy(&self, text: String, command: bool) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send((text, command));
+        }
+    }
+}
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        // Let a copy made right before exit reach the clipboard.
+        drop(self.jobs.take());
+        while let Ok(copied) = self.results.recv_timeout(Duration::from_secs(1)) {
+            let _ = copied.finish();
+        }
+    }
+}
+
+fn run_copy_program(text: &str) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
     for (program, args) in [
@@ -1994,14 +2087,10 @@ fn write_clipboard(text: &str) -> io::Result<bool> {
         };
         let result = child.stdin.take().unwrap().write_all(text.as_bytes());
         if child.wait().is_ok_and(|status| status.success()) && result.is_ok() {
-            return Ok(true);
+            return true;
         }
     }
-    let encoded = clipboard_base64(text.as_bytes());
-    let mut stdout = io::stdout().lock();
-    write!(stdout, "\x1b]52;c;{encoded}\x07")?;
-    stdout.flush()?;
-    Ok(false)
+    false
 }
 
 fn clipboard_base64(bytes: &[u8]) -> String {

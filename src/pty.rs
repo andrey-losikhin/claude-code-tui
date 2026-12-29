@@ -267,21 +267,32 @@ impl DragSelection {
     }
 
     // Inspect the entire row even if the drag stops inside a table cell.
-    fn quote_prefix_end(&self, row: u16) -> Option<u16> {
+    // Returns the first column after the bars and the nesting depth.
+    fn quote_prefix(&self, row: u16) -> Option<(u16, u16)> {
         let cols = self.screen.size.1;
         let at = |col| {
             self.screen
                 .cell(row, col)
                 .map_or("", |cell| cell.contents())
         };
-        let bar = (0..cols).find(|&col| !at(col).trim().is_empty())?;
-        if !matches!(at(bar), "│" | "┃" | "▎" | "▏" | "▌" | "▍")
-            || !at(bar + 1).trim().is_empty()
-            || (bar + 1..cols).any(|col| matches!(at(col), "│" | "┃" | "┆" | "┊"))
-        {
+        let blank = |col| at(col).trim().is_empty();
+        let mut bar = (0..cols).find(|&col| !blank(col))?;
+        // A reply that opens with a quote has the message bullet before the bar.
+        if matches!(at(bar), "●" | "⏺" | "•") && blank(bar + 1) {
+            bar = (bar + 1..cols).find(|&col| !blank(col))?;
+        }
+        if !matches!(at(bar), "│" | "┃" | "▎" | "▏" | "▌" | "▍") || !blank(bar + 1) {
             return None;
         }
-        Some(bar.saturating_add(2))
+        let (mut end, mut depth) = (bar + 2, 1);
+        while matches!(at(end), "▎" | "▏" | "▌" | "▍") && blank(end + 1) {
+            end += 2;
+            depth += 1;
+        }
+        if (end..cols).any(|col| matches!(at(col), "│" | "┃" | "┆" | "┊")) {
+            return None;
+        }
+        Some((end, depth))
     }
 
     fn text(&self) -> String {
@@ -291,17 +302,18 @@ impl DragSelection {
     fn text_mode(&self, mode: CopyMode) -> String {
         let (rows, _) = self.screen.size;
         let mut output = String::new();
-        let mut previous_end = None;
+        let mut previous: Option<copy::Row> = None;
         for row in 0..rows {
             let Some((start, end)) = self.range(row) else {
                 continue;
             };
             let mut text = String::new();
-            let prefix = (mode == CopyMode::Prose)
-                .then(|| self.quote_prefix_end(row))
-                .flatten();
-            let quote = prefix.is_some();
-            let start = start.max(prefix.unwrap_or(0));
+            let mut layout = self.layout(row);
+            let start = if mode == CopyMode::Prose {
+                start.max(layout.quote.map_or(0, |(end, _)| end))
+            } else {
+                start
+            };
             let mut next = start;
             for col in start..end {
                 let Some(cell) = self.screen.cell(row, col) else {
@@ -316,50 +328,24 @@ impl DragSelection {
                     next = col + if cell.is_wide() { 2 } else { 1 };
                 }
             }
-            if quote {
-                let trimmed = text.trim_end_matches(' ').len();
-                next = next.saturating_sub((text.len() - trimmed) as u16);
-                text.truncate(trimmed);
+            let wrapped = self.screen.wrapped[usize::from(row)];
+            if mode == CopyMode::Prose && (layout.quote.is_some() || !wrapped) {
+                text.truncate(text.trim_end_matches(' ').len());
             }
-            if let Some(last) = previous_end
-                && (mode == CopyMode::Raw || !self.screen.wrapped[usize::from(row - 1)])
-            {
-                // Claude can also lay out prose with explicit line breaks.
-                // Only join when the next word would not fit on the previous row.
-                let rest = text.trim_start();
-                let word = rest.split_whitespace().next().unwrap_or_default();
-                let free = usize::from(self.screen.size.1.saturating_sub(last));
-                // Claude leaves a right margin and can explicitly paint padding spaces.
-                let quoted_wrap = quote
-                    && free <= 20
-                    && self.quote_prefix_end(row - 1).is_some()
-                    && free <= word.chars().count() + 3
-                    && rest.starts_with(char::is_alphanumeric)
-                    && !rest
-                        .starts_with(|c: char| c.is_ascii_digit() && word.ends_with(['.', ')']))
-                    && !output.ends_with(['\n', ':'])
-                    && !output.is_empty();
-                if quoted_wrap
-                    || mode == CopyMode::Prose
-                        && free < word.chars().count() + 1
-                        && free <= 16
-                        && text.len() - rest.len() <= 2
-                        && rest.starts_with(char::is_lowercase)
-                        && output.ends_with(|c: char| c.is_alphabetic() || c == ',')
-                        && output.lines().next_back().is_some_and(|line| {
-                            line.split_whitespace().nth(3).is_some()
-                                && !line.starts_with("    ")
-                                && !line.contains(['=', '{', '}', ';', '|', '`'])
-                        })
+            if let Some(previous) = &previous {
+                if mode != CopyMode::Raw && self.screen.wrapped[usize::from(row - 1)] {
+                    layout.continue_paragraph(previous);
+                } else if mode == CopyMode::Prose && layout.continues(previous, self.screen.size.1)
                 {
+                    layout.continue_paragraph(previous);
                     output.push(' ');
-                    text.drain(..text.len() - rest.len());
+                    text.drain(..text.len() - text.trim_start().len());
                 } else {
                     output.push('\n');
                 }
             }
             output.push_str(&text);
-            previous_end = Some(next);
+            previous = Some(layout);
         }
         output
     }
@@ -1730,6 +1716,65 @@ mod keyboard_tests {
         selection.start = (0, 8);
         selection.end = (1, 7);
         assert_eq!(selection.text(), "текст из РФ прод");
+    }
+
+    #[test]
+    fn copy_reflows_claude_layout() {
+        let copy = |width: u16, input: &str| {
+            let mut parser = Parser::new_with_callbacks(
+                dimension(12),
+                dimension(width),
+                0,
+                CursorState::default(),
+            );
+            parser.process(input.replace('\n', "\r\n").as_bytes());
+            DragSelection {
+                id: "chat".to_owned(),
+                screen: selection_viewport(&parser),
+                area: Rect::new(0, 0, width, 12),
+                start: (0, 0),
+                end: (input.lines().count() as u16 - 1, width - 1),
+                dragged: true,
+            }
+            .text()
+        };
+        // Continuations can start with capitals, digits, brackets, quotes, dashes or paths.
+        assert_eq!(
+            copy(
+                40,
+                "● Обычный абзац: проверка, где есть\n  Заглавные слова, а также ещё числа\n  42456, скобки и пояснения в тексте\n  (вот такие), кавычки в этом тексте\n  «ёлочки», а также пути до файлов\n  /home/user/file.rs и ещё слова тут -\n  - конец.\n\n  Новый абзац"
+            ),
+            "● Обычный абзац: проверка, где есть Заглавные слова, а также ещё числа 42456, скобки и пояснения в тексте (вот такие), кавычки в этом тексте «ёлочки», а также пути до файлов /home/user/file.rs и ещё слова тут - - конец.\n\n  Новый абзац"
+        );
+        // The message bullet and nested bars belong to the quote decoration.
+        assert_eq!(
+            copy(
+                40,
+                "● ▎ Ответ начинается с этой цитаты и\n  ▎ (продолжается) дальше.\n  ▎\n  ▎ ▎ Вложенная цитата, тоже длинная и\n  ▎ Продолжение.\n  ▎ - пункт первый, который переносится\n  ▎ дальше, до самого правого края, тут\n  ▎ - пункт второй"
+            ),
+            "Ответ начинается с этой цитаты и (продолжается) дальше.\n\nВложенная цитата, тоже длинная и Продолжение.\n- пункт первый, который переносится дальше, до самого правого края, тут\n- пункт второй"
+        );
+        assert_eq!(
+            copy(40, "  ▎ ▎ Вложенная цитата, длинная и\n  ▎ далее."),
+            "Вложенная цитата, длинная и далее."
+        );
+        // Items stay separate even when the previous one fills the row.
+        assert_eq!(
+            copy(
+                40,
+                "  - Пункт списка, который занял строку\n  - Второй пункт, который переносится\n    Дальше и заканчивается ровно у края\n  - Третий\n  1. Номерной пункт, который переносим\n     Дальше\n  2. Второй"
+            ),
+            "  - Пункт списка, который занял строку\n  - Второй пункт, который переносится Дальше и заканчивается ровно у края\n  - Третий\n  1. Номерной пункт, который переносим Дальше\n  2. Второй"
+        );
+        for kept in [
+            "  let value = some_function(first_arg);\n  return value",
+            "  if first_value and second_value or {\n  return value",
+            "  name        size       modified_at_1\n  Cargo       12         yesterday",
+            "  Короткая строка текста\n  Ещё одна строка",
+            "────────────────────────────────────────\n❯ ввод",
+        ] {
+            assert_eq!(copy(40, kept), kept);
+        }
     }
 
     #[test]
