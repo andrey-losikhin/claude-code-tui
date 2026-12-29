@@ -1,4 +1,5 @@
 mod copy;
+pub use copy::CopyBlock;
 mod file_link;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};

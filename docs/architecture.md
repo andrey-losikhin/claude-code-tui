@@ -33,7 +33,8 @@ flowchart LR
 | `commands.rs`, `workspace.rs` | Shared action registry and fuzzy modal navigation |
 | `search.rs` | Cancellable bounded transcript/Markdown search worker |
 | `chat_search.rs` | Title-first chat table, grouped content hits and inline saved-note preview |
-| `main.rs` | Events, global shortcuts, focus, clipboard, temporary snapshots |
+| `main.rs` | Startup, event loop, launching chats, clipboard, temporary snapshots |
+| `runtime.rs` | State of the running TUI, input steps, chat search refresh, hook events, drawing |
 | `app.rs` | Project rows, selected IDs, local overrides, live-state reconciliation |
 | `pty.rs` | Child processes, vt100 screens, resizing, input encoding and selection |
 | `sessions.rs` | History scan, latest customTitle/aiTitle, task stages, incremental log cache |
