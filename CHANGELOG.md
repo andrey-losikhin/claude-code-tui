@@ -4,6 +4,8 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Draw the Claude and Codex icons two cells wide in Kitty.
+
 - Copy wrapped chat text as whole paragraphs whatever character a row starts with, and drop quote bars from replies that open with a quote and from nested quotes.
 
 - Keep the interface responsive while copying: the clipboard program runs in the background and queued mouse motion no longer redraws every step.

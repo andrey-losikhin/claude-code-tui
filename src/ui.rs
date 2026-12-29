@@ -96,7 +96,7 @@ fn filled_cells(percent: u8, width: usize) -> usize {
 fn agent_label(codex: bool, window: &str, theme: Theme) -> Vec<Span<'static>> {
     let mut icon = agent_icon(codex);
     icon.style = theme.agent(codex);
-    let gap = if crate::codex::agent_icons() { 2 } else { 1 };
+    let gap = usize::from(crate::codex::agent_icons());
     let rest = 9 - icon.content.chars().count();
     let text = format!("{:gap$}{window}", "");
     vec![
@@ -422,7 +422,7 @@ pub fn render(
                     },
                     Span::styled(format!("{icon} "), icon_style),
                     agent_icon(crate::codex::is_codex(&app.sessions[*index].id)),
-                    Span::raw("  "),
+                    Span::raw(" "),
                     Span::styled(pinned, theme.project_icon()),
                     Span::styled(note, theme.project_icon()),
                     Span::raw(app.display_title(*index)),
@@ -495,7 +495,7 @@ pub fn render(
                 ListItem::new(Line::from(vec![
                     Span::styled(format!("{icon} "), style),
                     agent_icon(crate::codex::is_codex(&session.id)),
-                    Span::raw("  "),
+                    Span::raw(" "),
                     Span::styled(
                         if notes.has_note(&session.id) {
                             "✎ "
@@ -716,13 +716,16 @@ fn set_pty_cursor(frame: &mut Frame, area: Rect, row: u16, col: u16) {
     }
 }
 
+/// The agent's icon or name with one trailing cell.
+/// Kitty draws the icon two cells wide only when a space is really printed after it. Ratatui
+/// skips unchanged blanks, so an en space, which differs from a blank cell, is used.
 pub fn agent_icon(codex: bool) -> Span<'static> {
     use ratatui::style::{Color, Style};
     let (text, color) = match (crate::codex::agent_icons(), codex) {
-        (true, false) => ("\u{f5000}", Color::Rgb(217, 119, 87)),
-        (true, true) => ("\u{f5001}", Color::Rgb(115, 226, 184)),
-        (false, true) => ("Codex", Color::Rgb(115, 226, 184)),
-        (false, false) => ("Claude", Color::Rgb(217, 119, 87)),
+        (true, false) => ("\u{f5000}\u{2002}", Color::Rgb(217, 119, 87)),
+        (true, true) => ("\u{f5001}\u{2002}", Color::Rgb(115, 226, 184)),
+        (false, true) => ("Codex ", Color::Rgb(115, 226, 184)),
+        (false, false) => ("Claude ", Color::Rgb(217, 119, 87)),
     };
     Span::styled(text, Style::default().fg(color))
 }
@@ -734,9 +737,13 @@ fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (
         for codex in [false, true] {
             let selected = dialog.codex == codex;
             choices.push(Span::raw(if selected { " [" } else { "  " }));
-            choices.push(agent_icon(codex));
+            let mut icon = agent_icon(codex);
+            if !crate::codex::agent_icons() {
+                icon.content = icon.content.trim_end().to_owned().into();
+            }
+            choices.push(icon);
             if crate::codex::agent_icons() {
-                choices.push(Span::raw(if codex { "  Codex" } else { "  Claude" }));
+                choices.push(Span::raw(if codex { " Codex" } else { " Claude" }));
             }
             choices.push(Span::raw(if selected { "]  " } else { "   " }));
         }
