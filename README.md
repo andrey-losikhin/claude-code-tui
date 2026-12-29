@@ -118,10 +118,10 @@ existing terminal/window-manager bindings can still intercept them.
 | `Alt+B` / `Alt+И` | View only the active chat's output in Neovim |
 | `Alt+V` / `Alt+М` | Alias for output viewing if the terminal passes it through |
 | `Alt+C` / `Alt+С` | Toggle TUI selection versus forwarding drags to CLI/Neovim |
-| `Alt+Q` / `Alt+Й` | Exit; Neovim asks about unsaved notes |
+| `Alt+Q` / `Alt+Й` | Exit; asks first if a chat is still working, Neovim asks about unsaved notes |
 | `↑/↓`, `←/→`, `Enter` | Select chats, collapse/expand projects, open a chat |
 | `/` or `f`, `r`, `p`, `m` | Search, rename, pin, set a model override for the selected chat’s agent (Claude by default) |
-| `o`, `x` | Resume the selected chat, hide the project from the list |
+| `o`, `x`, `u` | Resume the selected chat, hide the project from the list, bring back the project just hidden (any hidden project: Alt+K, “скрытые”) |
 | `r` in open sessions | Rename the selected running chat |
 | `?` in the sidebar | Show help |
 
@@ -161,12 +161,18 @@ directories are reported before current chats are closed. Launch failures are
 reported, and the snapshot remains available for retry. Deleting a snapshot does
 not delete Claude history or Markdown notes. Snapshots are local XDG config data.
 
+The chats open at exit are remembered without saving. The next start shows how many
+there are, and the first item of Alt+O resumes them next to the current ones. Nothing
+starts by itself. The offer also survives a crash; chats you closed are not offered.
+Several windows can be used at once: each keeps its own list of open chats, and
+settings changed in one window are not overwritten by another.
+
 Status comes from additive command hooks supplied to each CLI via `--settings`.
 The TUI never emits permission decisions or writes your Claude settings. If hooks
 are disabled by policy, the status stays unknown. `◆` marks a background reply or
 request for attention and clears when the chat is shown in the dialogue panel.
 Desktop alerts require `notify-send`; both alert options are opt-in and saved.
-Notifications contain no chat text. The private local hook socket is removed on
+Notifications name the agent, the project folder and the status, never the chat title or text. The private local hook socket is removed on
 normal exit; hook payload text is neither persisted nor forwarded to it.
 
 ### z-flow tasks
@@ -175,7 +181,7 @@ Alt+N defaults to Claude. For Codex, install `codex` on PATH. Each CLI handles i
 
 The installed Kitty launcher shows the Claude logo and the OpenAI mark for Codex ([credits](assets/cct-agents.LICENSE)). Other terminals and launchers without the CCT Agents font show agent names.
 
-`Alt+Space → D` continues a task in Claude and `Alt+Space → X` in Codex. Switching agents passes a reference to the task state without copying the conversation. Supported files are `.docs/tasks/<slug>/flow-state.md` and `.docs/tasks/zc-<slug>/state.md`. When both exist, the TUI shows when each was modified and asks which one to continue from. The choice is not remembered, and Esc cancels the launch.
+`Alt+Space → D` continues a task in Claude and `Alt+Space → X` in Codex. Switching agents passes a reference to the task state without copying the conversation. When Codex resumes from a shared `.docs/tasks/<slug>/flow-state.md`, the prompt also includes a short snapshot of the current stage, gate, artifact and next action when available. The file remains authoritative. Supported files are `.docs/tasks/<slug>/flow-state.md` and `.docs/tasks/zc-<slug>/state.md`. When both exist, the TUI shows when each was modified and asks which one to continue from. The choice is not remembered, and Esc cancels the launch.
 
 `Alt+Space → Shift+D` (Claude) or `Shift+X` (Codex) first opens a window for your message: an approval, an external review or what else to check. It is sent together with the continuation command. Pasted text keeps its line breaks, up to 100 KiB in total. Alt+Enter or Ctrl+J starts a new line, Enter launches the chat and Esc cancels. An empty message works like plain D or X.
 
@@ -218,7 +224,9 @@ Tab cycles query → checkbox → results → note preview (when open). In the r
 N or Russian Т opens the selected chat's saved Markdown note **inside search**.
 The query, scope and selected row remain intact. In the query field, these keys
 still type normally. Scroll the preview with arrows/PageUp/PageDown or the mouse
-wheel; Esc closes the preview first, then the search. Preview is read-only and
+wheel; Esc closes the preview first, then the search. In the results, → shows the
+matches found in messages and notes with the neighbouring messages; ← and → switch
+between matches of the chat. Preview is read-only and
 bounded to 256 KiB; unsaved Neovim changes are not included. Notes without a known
 chat remain accessible through the separate Alt+L catalog.
 

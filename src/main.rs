@@ -74,7 +74,7 @@ fn main() -> io::Result<()> {
         bridge,
         processes: pty::PtyManager::default(),
         notes: notes::NotesManager::default(),
-        workspace_manager: saved_workspaces::Manager::default(),
+        workspace_manager: saved_workspaces::Manager::new(config::open_chats_dir()),
         output_viewer: pty::PtyManager::default(),
         tools: pty::PtyManager::default(),
         output_snapshot: None,
@@ -172,6 +172,13 @@ fn main() -> io::Result<()> {
             }
         });
         if loading && !rt.app.history_loading {
+            rt.workspace_manager.check_last(&rt.app);
+            let last = rt.workspace_manager.last_chats();
+            if last > 0 && rt.processes.running_ids().is_empty() {
+                rt.app
+                    .status
+                    .push_str(&format!(" · прошлые чаты: {last}, Alt+O открыть"));
+            }
             // An open search was built without the saved chats.
             rt.search_query_sent.clear();
         }
@@ -189,6 +196,11 @@ fn main() -> io::Result<()> {
                     rt.codex_events.push(event);
                 }
             }
+        }
+        // Closing notes on the way out must not change what the next run offers.
+        if !rt.notes.exit_requested {
+            rt.workspace_manager
+                .record(&rt.app, &rt.processes, &rt.notes);
         }
         let theme = theme.for_chat(rt.processes.active_id());
         redraw |= history_polled == Some(true);
@@ -592,6 +604,37 @@ fn handle_mouse(
         }
     }
     Ok(())
+}
+
+/// Asks before an exit that would stop working chats.
+fn confirm_app_exit(
+    app: &mut app::App,
+    processes: &pty::PtyManager,
+    notes: &mut notes::NotesManager,
+    tools: &mut pty::PtyManager,
+) {
+    let working = processes
+        .running_ids()
+        .iter()
+        .filter(|id| app.activity.states.get(*id) == Some(&events::Status::Working))
+        .count();
+    // Open project editors are shown first and block the exit anyway.
+    if working == 0 || !tools.running_ids().is_empty() {
+        request_app_exit(app, notes, tools);
+        return;
+    }
+    app.should_quit = false;
+    app.cancel_input_modes();
+    app.help_visible = false;
+    let mut popup = workspace::Popup::new(
+        workspace::Kind::Exit,
+        vec![workspace::Entry {
+            label: format!("Выйти и остановить работающие чаты: {working}"),
+            target: workspace::Target::Exit,
+        }],
+    );
+    popup.hint = "Enter выйти".into();
+    app.popup = Some(popup);
 }
 
 fn request_app_exit(

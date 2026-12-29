@@ -4,6 +4,24 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Fixed new Codex 0.180 chats not joining their task: status, limits and handing a review back to Claude work again.
+
+- Alt+Space, then R in a chat without a task offers to pick one.
+
+- Ask before Alt+Q stops chats that are still working.
+
+- Offer the chats open at the last exit or crash: Alt+O, first item.
+
+- Show search matches with the neighbouring messages: → in the results, then ←/→ between matches.
+
+- Name the agent and the project in desktop notifications.
+
+- Bring back a hidden project with U right after hiding it, or any of them from Alt+K.
+
+- Keep settings changed in another window instead of overwriting them.
+
+- Include a short stage, gate, artifact and next-action summary when handing a shared flow state to Codex.
+
 - Open the window at once and load the chat history in the background.
 
 - Read the history once at startup instead of twice, and do not open unchanged files later.

@@ -435,6 +435,8 @@ def message_with_command():
             assert args[-1].endswith(mark+'утверждаю\nревью:\n1. name:other'), args
             case.modern.unlink()
             case.legacy.unlink()
+            # The new chat joins the task later and moves the row that is about to be clicked.
+            case.tui.wait(lambda: any('[2] demo' in line[:48] for line in screen(case.tui)))
             case.select_task()
             case.tui.send('\x1b Ч'.encode())
             case.tui.wait(lambda: case.shown(title+' · Codex'))

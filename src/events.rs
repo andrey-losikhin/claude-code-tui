@@ -583,19 +583,35 @@ pub fn emit_hook(path: &std::path::Path, usage: bool) {
     }
 }
 
-pub struct Notifier(std::sync::mpsc::SyncSender<(bool, bool, Status)>);
+/// Title and text of a desktop notification.
+type Notice = (&'static str, String);
+
+/// Says which agent and project need attention. The chat title stays private.
+pub fn notice(codex: bool, project: &std::path::Path, state: Status) -> Notice {
+    // The text is markup for most notification servers.
+    let project = crate::ui::project_name(project)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    (
+        if codex { "Codex" } else { "Claude Code" },
+        format!("{project}: {}", state.label()),
+    )
+}
+
+pub struct Notifier(std::sync::mpsc::SyncSender<(bool, bool, Notice)>);
 impl Notifier {
     pub fn new() -> Self {
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<(bool, bool, Status)>(8);
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<(bool, bool, Notice)>(8);
         std::thread::spawn(move || {
-            while let Ok((desktop, sound, state)) = receiver.recv() {
+            while let Ok((desktop, sound, (title, text))) = receiver.recv() {
                 if sound {
                     use std::io::Write;
                     let _ = io::stdout().write_all(b"\x07");
                 }
                 if desktop
                     && let Ok(mut child) = std::process::Command::new("notify-send")
-                        .args(["--app-name=Claude Code TUI", "Claude Code", state.label()])
+                        .args(["--app-name=Claude Code TUI", "--", title, &text])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -619,9 +635,9 @@ impl Notifier {
         });
         Self(sender)
     }
-    pub fn notify(&self, desktop: bool, sound: bool, state: Status) {
+    pub fn notify(&self, desktop: bool, sound: bool, notice: Notice) {
         if desktop || sound {
-            let _ = self.0.try_send((desktop, sound, state));
+            let _ = self.0.try_send((desktop, sound, notice));
         }
     }
 }
@@ -684,6 +700,13 @@ mod tests {
         assert_eq!(activity.states["id"], Status::Input);
         activity.apply(event("StopFailure"), false);
         assert_eq!(activity.states["id"], Status::Error);
+    }
+    #[test]
+    fn notice_names_agent_and_project() {
+        assert_eq!(
+            notice(true, std::path::Path::new("/work/a<b&c"), Status::Input),
+            ("Codex", format!("a&lt;b&amp;c: {}", Status::Input.label()))
+        );
     }
     #[test]
     fn time_until_reset() {

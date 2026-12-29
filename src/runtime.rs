@@ -1,8 +1,9 @@
 //! State of the running TUI and the steps of its event loop.
 use crate::app::{AppAction, FocusPanel};
 use crate::{
-    Clipboard, OutputSnapshot, adjacent_panel, close_chat, copy_selection, focus_numbered_panel,
-    forward_viewer, handle_mouse, next_waiting, request_app_exit, start_cli_action,
+    Clipboard, OutputSnapshot, adjacent_panel, close_chat, confirm_app_exit, copy_selection,
+    focus_numbered_panel, forward_viewer, handle_mouse, next_waiting, request_app_exit,
+    start_cli_action,
 };
 use crate::{
     app, chat_panel, chat_search, codex, commands, events, flow, notes, pty, saved_workspaces,
@@ -117,8 +118,22 @@ impl Runtime {
                 }
                 if self.app.activity.apply(event, visible) {
                     let (desktop, sound) = self.app.notification_settings();
-                    self.notifier
-                        .notify(desktop, sound, self.app.activity.states[&id]);
+                    if let Some(chat) = self
+                        .processes
+                        .open_sessions()
+                        .iter()
+                        .find(|chat| chat.id == id)
+                    {
+                        self.notifier.notify(
+                            desktop,
+                            sound,
+                            events::notice(
+                                codex::is_codex(&id),
+                                &chat.project_path,
+                                self.app.activity.states[&id],
+                            ),
+                        );
+                    }
                     self.app.status = format!(
                         "{} · {}",
                         self.app.display_title_for_id(&id),
@@ -434,7 +449,20 @@ impl Runtime {
                             &mut self.app,
                             view.chat_area,
                         )?,
-                        Err(reason) => self.app.status = reason,
+                        Err(reason) => {
+                            let active = self.processes.active_id();
+                            // A chat outside any task: offer the tasks instead of a silent refusal.
+                            if flow::selected(&self.app, active).is_none()
+                                && let Some(id) = flow::chat_to_bind(&self.app, active)
+                            {
+                                let mut popup = flow::bind_panel(&self.app, &id);
+                                popup.hint =
+                                    "Чат без задачи: выберите её и повторите Alt+Space R".into();
+                                self.app.popup = Some(popup);
+                            } else {
+                                self.app.status = reason;
+                            }
+                        }
                     }
                 }
                 'd' | 'x' => {
@@ -717,6 +745,29 @@ impl Runtime {
                 }
                 return Ok(None);
             }
+            workspace::Target::Exit => {
+                request_app_exit(&mut self.app, &mut self.notes, &mut self.tools);
+                return Ok(None);
+            }
+            workspace::Target::HiddenProjects => {
+                let entries = self
+                    .app
+                    .hidden_projects()
+                    .into_iter()
+                    .map(|path| workspace::Entry {
+                        label: path.display().to_string(),
+                        target: workspace::Target::ShowProject(path),
+                    })
+                    .collect();
+                let mut popup = workspace::Popup::new(workspace::Kind::Hidden, entries);
+                popup.hint = "Enter вернуть в список".into();
+                self.app.popup = Some(popup);
+                return Ok(None);
+            }
+            workspace::Target::ShowProject(path) => {
+                self.app.show_project(path);
+                return Ok(None);
+            }
             workspace::Target::Command(character) => {
                 // Zero keeps the original Alt arrow event.
                 if character != '\0' {
@@ -783,6 +834,7 @@ impl Runtime {
                 text,
                 note,
                 line,
+                ..
             } => {
                 if let Some(path) = note {
                     if let Err(error) = self.output_viewer.start_search_viewer(
@@ -1044,6 +1096,7 @@ impl Runtime {
                     self.app.help_visible = false;
                     self.search_worker.cancel();
                     self.search_query_sent.clear();
+                    let hidden = self.app.hidden_projects().len();
                     let entries = if shortcut == 'k' {
                         commands::COMMANDS
                             .iter()
@@ -1066,6 +1119,10 @@ impl Runtime {
                                     },
                                 ),
                             )
+                            .chain((hidden > 0).then(|| workspace::Entry {
+                                label: format!("Скрытые проекты: {hidden}"),
+                                target: workspace::Target::HiddenProjects,
+                            }))
                             .collect()
                     } else {
                         Vec::new()
@@ -1394,7 +1451,12 @@ impl Runtime {
                 && app::App::shortcut_character(character) == 'q'
             {
                 self.workspace_manager.cancel_pending();
-                request_app_exit(&mut self.app, &mut self.notes, &mut self.tools);
+                confirm_app_exit(
+                    &mut self.app,
+                    &self.processes,
+                    &mut self.notes,
+                    &mut self.tools,
+                );
             } else if matches!(key.code, KeyCode::Char(character) if app::App::shortcut_character(character) == 'x')
                 && key.modifiers == KeyModifiers::ALT
             {
@@ -1547,7 +1609,12 @@ impl Runtime {
                 start_cli_action(action, &mut self.processes, &mut self.app, view.chat_area)?;
             }
             if self.app.should_quit {
-                request_app_exit(&mut self.app, &mut self.notes, &mut self.tools);
+                confirm_app_exit(
+                    &mut self.app,
+                    &self.processes,
+                    &mut self.notes,
+                    &mut self.tools,
+                );
             }
         }
         Ok(())

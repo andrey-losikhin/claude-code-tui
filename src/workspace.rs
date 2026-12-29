@@ -12,6 +12,10 @@ pub enum Target {
     Notify(bool),
     /// Confirmed closing of a working chat.
     Close(String),
+    /// Confirmed exit while chats are working.
+    Exit,
+    HiddenProjects,
+    ShowProject(PathBuf),
     Chat(String, PathBuf),
     /// Chat id and the task to bind it to; `None` removes the binding.
     Bind(String, Option<String>),
@@ -30,6 +34,9 @@ pub enum Target {
         text: String,
         note: Option<PathBuf>,
         line: usize,
+        /// File with the hit and the start of its record there.
+        path: PathBuf,
+        offset: u64,
     },
 }
 #[derive(Clone, Debug)]
@@ -44,6 +51,8 @@ pub enum Kind {
     Workspaces,
     WorkspaceName,
     Close,
+    Exit,
+    Hidden,
     Commands,
     Switcher,
     Search,
@@ -76,6 +85,8 @@ impl Popup {
             Kind::Workspaces => "Менеджер сессий",
             Kind::WorkspaceName => "Название сессии",
             Kind::Close => "Чат ещё работает",
+            Kind::Exit => "Чаты ещё работают",
+            Kind::Hidden => "Скрытые проекты",
             Kind::Commands => "Команды",
             Kind::Switcher => "Переключить чат",
             Kind::Search => "Поиск чатов",

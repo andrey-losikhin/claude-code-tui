@@ -92,6 +92,9 @@ pub struct App {
     pub reviews: HashMap<(PathBuf, String), u32>,
     shown_chats: HashMap<PathBuf, usize>,
     config: UserConfig,
+    /// The settings as last read or written: what differs from them was changed here.
+    saved_config: UserConfig,
+    last_hidden: Option<PathBuf>,
     rename_session_id: Option<String>,
     config_writable: bool,
     history_scanner: sessions::HistoryScanner,
@@ -395,6 +398,8 @@ impl App {
             armed: None,
             reviews: HashMap::new(),
             shown_chats: HashMap::new(),
+            saved_config: config.clone(),
+            last_hidden: None,
             config,
             rename_session_id: None,
             config_writable,
@@ -779,6 +784,12 @@ impl App {
             }
             KeyCode::Char(character) if Self::shortcut_character(character) == 'x' => {
                 self.hide_selected_project()
+            }
+            KeyCode::Char(character) if Self::shortcut_character(character) == 'u' => {
+                match self.last_hidden.clone() {
+                    Some(path) => self.show_project(path),
+                    None => self.status = "Скрытые проекты: Alt+K, «скрытые»".into(),
+                }
             }
             KeyCode::Char(character) if Self::shortcut_character(character) == 'm' => {
                 self.selecting_model = true;
@@ -1320,7 +1331,33 @@ impl App {
             self.selected_session = None;
         }
         self.refresh_rows();
-        self.status = format!("Проект скрыт: {}", path.display());
+        self.status = format!("Проект скрыт: {} · U/Г вернуть", path.display());
+        self.last_hidden = Some(path);
+    }
+
+    pub fn hidden_projects(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = self.config.hidden_projects.iter().cloned().collect();
+        paths.sort();
+        paths
+    }
+
+    pub fn show_project(&mut self, path: PathBuf) {
+        let previous = self.config.clone();
+        self.config.hidden_projects.remove(&path);
+        // Hiding also removed it from the added projects, and it may have no chats.
+        self.config.projects.insert(path.clone());
+        if !self.save_config() {
+            self.config = previous;
+            return;
+        }
+        self.last_hidden.take_if(|hidden| *hidden == path);
+        self.refresh_rows();
+        self.selected_row = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, SidebarRow::Project(row_path) if *row_path == path))
+            .or(self.selected_row);
+        self.status = format!("Проект возвращён: {}", path.display());
     }
 
     pub fn title_for_id(&self, id: &str) -> Option<&str> {
@@ -1363,8 +1400,20 @@ impl App {
             self.status = "Настройки не сохранены: конфиг повреждён или недоступен".to_owned();
             return false;
         }
-        match config::save(&self.config) {
-            Ok(()) => true,
+        match config::save(&self.saved_config, &self.config) {
+            Ok(merged) => {
+                // Take over the lists changed by another window, but not its layout,
+                // models and switches: those must not jump in this one.
+                self.config.workspaces = merged.workspaces;
+                self.config.projects = merged.projects;
+                self.config.session_projects = merged.session_projects;
+                self.config.hidden_projects = merged.hidden_projects;
+                self.config.pinned_sessions = merged.pinned_sessions;
+                self.config.renamed_sessions = merged.renamed_sessions;
+                self.config.session_flows = merged.session_flows;
+                self.saved_config = self.config.clone();
+                true
+            }
             Err(error) => {
                 self.status = format!("Не удалось сохранить настройки: {error}");
                 false

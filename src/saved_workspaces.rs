@@ -1,6 +1,6 @@
 //! Named local workspace snapshots; no transcript or editor buffer copies.
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,12 @@ impl Snapshot {
             codex_model: app.codex_model().map(str::to_owned),
         }
     }
+    /// Forgets the active chat and notes that are not among the chats.
+    fn keep_known_chats(&mut self) {
+        let known = |id: &String| self.chats.iter().any(|chat| chat.id == *id);
+        self.visible_notes.retain(known);
+        self.active_chat.take_if(|id| !known(id));
+    }
     pub fn bind_codex(&mut self, old: &str, new: &str) {
         for chat in &mut self.chats {
             if chat.id == old {
@@ -118,6 +124,8 @@ pub enum Action {
     Delete(String),
     Name(String),
     Back,
+    /// Opens the chats left by the previous run next to the current ones.
+    OpenLast,
 }
 enum Naming {
     Save { close: bool },
@@ -132,7 +140,140 @@ pub struct Manager {
     active: Option<String>,
     naming: Option<Naming>,
     pending: Option<Pending>,
+    last: Option<Snapshot>,
+    record: Option<Record>,
 }
+
+/// The chats open in this window, kept on disk for the next run. The lock is held while the
+/// window lives, so a file that can be locked was left by a finished one.
+struct Record {
+    file: std::fs::File,
+    path: PathBuf,
+    key: (Vec<String>, Option<String>, Vec<String>),
+}
+impl Record {
+    fn create(directory: &Path) -> std::io::Result<Self> {
+        std::fs::create_dir_all(directory)?;
+        let path = directory.join(format!("{}.json", uuid::Uuid::new_v4()));
+        let file = crate::config::open_private(&path)?;
+        crate::config::lock_file(&file, false)?;
+        Ok(Self {
+            file,
+            path,
+            key: Default::default(),
+        })
+    }
+    fn write(&mut self, snapshot: Option<&Snapshot>) -> std::io::Result<()> {
+        use std::io::{Seek, Write};
+        // Written in place: a replaced file would lose the lock.
+        self.file.set_len(0)?;
+        self.file.rewind()?;
+        if let Some(snapshot) = snapshot {
+            self.file.write_all(&serde_json::to_vec(snapshot)?)?;
+        }
+        Ok(())
+    }
+}
+impl Drop for Record {
+    fn drop(&mut self) {
+        if self.file.metadata().is_ok_and(|meta| meta.len() == 0) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Takes the newest list left by a finished window. Older ones wait for the next window, but
+/// not longer than a week.
+fn take_last(directory: &Path) -> Option<Snapshot> {
+    const KEEP: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+    let mut left: Vec<_> = std::fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok().filter(|meta| meta.is_file())?;
+            Some((meta.modified().ok()?, entry.path()))
+        })
+        .collect();
+    left.sort();
+    let mut last = None;
+    for (modified, path) in left.into_iter().rev() {
+        if last.is_some() && modified.elapsed().is_ok_and(|age| age < KEEP) {
+            continue;
+        }
+        let Ok(file) = crate::config::open_private(&path) else {
+            continue;
+        };
+        if crate::config::lock_file(&file, false).is_err() {
+            continue;
+        }
+        if last.is_none() {
+            last = serde_json::from_reader::<_, Snapshot>(&file)
+                .ok()
+                .filter(|snapshot| !snapshot.chats.is_empty() && snapshot.validate().is_ok());
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+    last
+}
+
+/// Starts the chats of a snapshot and opens their notes; returns what failed.
+fn start_chats(
+    snapshot: &Snapshot,
+    app: &App,
+    processes: &mut PtyManager,
+    notes: &mut NotesManager,
+    bounds: Rect,
+) -> Vec<String> {
+    let (chat_area, note_area) = crate::ui::configured_dialog_areas(bounds, true, &snapshot.layout);
+    let mut errors = Vec::new();
+    for chat in &snapshot.chats {
+        match processes.start(
+            Some(&chat.id),
+            chat.title.clone(),
+            &chat.project,
+            if has_transcript(app, chat) {
+                crate::pty::Launch::Resume(&chat.id)
+            } else {
+                crate::pty::Launch::New
+            },
+            if crate::codex::is_codex(&chat.id) {
+                snapshot.codex_model.as_deref()
+            } else {
+                snapshot.model.as_deref()
+            },
+            chat_area,
+        ) {
+            Ok(_) => {
+                if snapshot.visible_notes.contains(&chat.id)
+                    && let Err(error) =
+                        notes.open(&chat.id, &chat.project, note_area.unwrap_or(chat_area))
+                {
+                    errors.push(format!("Заметка {}: {error}", chat.id));
+                }
+            }
+            Err(error) => errors.push(format!("Чат {}: {error}", chat.id)),
+        }
+    }
+    if snapshot
+        .active_chat
+        .as_deref()
+        .is_some_and(|id| processes.is_running(id))
+    {
+        processes.select_active(snapshot.active_chat.as_deref());
+    }
+    errors
+}
+
+fn has_transcript(app: &App, chat: &Chat) -> bool {
+    app.sessions
+        .iter()
+        .find(|s| s.id == chat.id)
+        .and_then(|s| s.history_path.as_ref())
+        .or(chat.transcript.as_ref())
+        .is_some_and(|path| path.is_file())
+}
+
 fn entry(label: impl Into<String>, action: Action) -> Entry {
     Entry {
         label: label.into(),
@@ -157,11 +298,75 @@ fn valid_name(name: &str, items: &[Snapshot], excluding: Option<&str>) -> Result
     Ok(name.into())
 }
 impl Manager {
+    /// Finds the chats left by the previous run and starts recording those of this one.
+    pub fn new(directory: Option<PathBuf>) -> Self {
+        let Some(directory) = directory else {
+            return Self::default();
+        };
+        let last = take_last(&directory);
+        // Without the file only the offer after a restart is lost.
+        let mut record = Record::create(&directory).ok();
+        // Until something is opened, the offer is kept for the next run.
+        if let Some(record) = &mut record
+            && last.is_some()
+        {
+            let _ = record.write(last.as_ref());
+        }
+        Self {
+            last,
+            record,
+            ..Self::default()
+        }
+    }
+    /// Remembers the open chats when they change.
+    pub fn record(&mut self, app: &App, processes: &PtyManager, notes: &NotesManager) {
+        let Some(record) = &mut self.record else {
+            return;
+        };
+        let key = (
+            processes.running_ids(),
+            processes.active_id().map(str::to_owned),
+            notes.visible_ids(),
+        );
+        if key == record.key {
+            return;
+        }
+        let mut snapshot = Snapshot::capture("Прошлые чаты".into(), app, processes, notes);
+        snapshot.chats.retain(|chat| key.0.contains(&chat.id));
+        snapshot.keep_known_chats();
+        let _ = record.write((!snapshot.chats.is_empty()).then_some(&snapshot));
+        record.key = key;
+    }
+    /// How many chats of the previous run can be opened.
+    pub fn last_chats(&self) -> usize {
+        self.last.as_ref().map_or(0, |last| last.chats.len())
+    }
+    /// Drops from the offer what cannot be resumed. Needs the loaded history.
+    pub fn check_last(&mut self, app: &App) {
+        if let Some(last) = &mut self.last {
+            last.chats
+                .retain(|chat| chat.project.is_dir() && has_transcript(app, chat));
+            last.keep_known_chats();
+        }
+        if self.last.take_if(|last| last.chats.is_empty()).is_some()
+            && let Some(record) = &mut self.record
+            && record.key.0.is_empty()
+        {
+            let _ = record.write(None);
+        }
+    }
     pub fn open(&mut self, app: &mut App) {
         self.naming = None;
         app.cancel_input_modes();
         app.help_visible = false;
-        let mut entries = vec![entry("Сохранить как новую сессию", Action::SaveAs)];
+        let mut entries = Vec::new();
+        if self.last_chats() > 0 {
+            entries.push(entry(
+                format!("Открыть прошлые чаты: {}", self.last_chats()),
+                Action::OpenLast,
+            ));
+        }
+        entries.push(entry("Сохранить как новую сессию", Action::SaveAs));
         if self
             .active
             .as_ref()
@@ -289,9 +494,29 @@ impl Manager {
         app: &mut App,
         processes: &mut PtyManager,
         notes: &mut NotesManager,
-        _area: Rect,
+        area: Rect,
     ) -> Result<(), String> {
         match action {
+            Action::OpenLast if app.history_loading => {
+                return Err("История ещё загружается, повторите чуть позже".into());
+            }
+            Action::OpenLast => {
+                self.check_last(app);
+                let mut last = self.last.take().ok_or("Прошлых чатов нет")?;
+                // Settings changed since then must stay.
+                last.layout = app.saved_layout();
+                last.model = app.workspace_model();
+                last.codex_model = app.codex_model().map(str::to_owned);
+                let errors = start_chats(&last, app, processes, notes, area);
+                app.sync_live_sessions(&processes.open_sessions());
+                app.select_session_id(processes.active_id(), processes.active_project_path());
+                app.focused_panel = FocusPanel::Dialogue;
+                app.status = if errors.is_empty() {
+                    format!("Открыты прошлые чаты: {}", last.chats.len())
+                } else {
+                    errors.join("; ")
+                };
+            }
             Action::Back => self.open(app),
             Action::Menu(id) => {
                 let item = app
@@ -471,54 +696,7 @@ impl Manager {
                 app.status = "Рабочая сессия закрыта · истории и заметки сохранены".into();
             }
             Pending::Restore(snapshot) => {
-                let (chat_area, note_area) =
-                    crate::ui::configured_dialog_areas(bounds, true, &snapshot.layout);
-                let mut errors = Vec::new();
-                for chat in &snapshot.chats {
-                    let transcript = app
-                        .sessions
-                        .iter()
-                        .find(|s| s.id == chat.id)
-                        .and_then(|s| s.history_path.as_ref())
-                        .or(chat.transcript.as_ref());
-                    let resume = transcript.is_some_and(|p| p.is_file());
-                    match processes.start(
-                        Some(&chat.id),
-                        chat.title.clone(),
-                        &chat.project,
-                        if resume {
-                            crate::pty::Launch::Resume(&chat.id)
-                        } else {
-                            crate::pty::Launch::New
-                        },
-                        if crate::codex::is_codex(&chat.id) {
-                            snapshot.codex_model.as_deref()
-                        } else {
-                            snapshot.model.as_deref()
-                        },
-                        chat_area,
-                    ) {
-                        Ok(_) => {
-                            if snapshot.visible_notes.contains(&chat.id)
-                                && let Err(error) = notes.open(
-                                    &chat.id,
-                                    &chat.project,
-                                    note_area.unwrap_or(chat_area),
-                                )
-                            {
-                                errors.push(format!("Заметка {}: {error}", chat.id));
-                            }
-                        }
-                        Err(error) => errors.push(format!("Чат {}: {error}", chat.id)),
-                    }
-                }
-                if snapshot
-                    .active_chat
-                    .as_deref()
-                    .is_some_and(|id| processes.is_running(id))
-                {
-                    processes.select_active(snapshot.active_chat.as_deref());
-                }
+                let mut errors = start_chats(&snapshot, app, processes, notes, bounds);
                 app.sync_live_sessions(&processes.open_sessions());
                 app.select_session_id(processes.active_id(), processes.active_project_path());
                 if let Some(warning) = app.apply_workspace(&snapshot) {
