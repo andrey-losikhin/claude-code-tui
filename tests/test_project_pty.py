@@ -96,7 +96,12 @@ with tempfile.TemporaryDirectory(prefix="cct-project-") as directory:
         tui.send(b"\x1bp")
         see("SHELL_OK")
         tui.send(b"exit\r")
+        # Older Neovim keeps the finished terminal open until a key is pressed.
+        def shell_screen():
+            return "\n".join(screen(tui))
+        tui.wait(lambda: "Process exited" in shell_screen() or "SHELL_OK" not in shell_screen())
         tui.send(b"\x1b")
+        tui.wait(lambda: "SHELL_OK" not in shell_screen())
         tui.send(b":tabedit example.txt\r")
         see("WORKING_LINE")
         tui.send(b"GoEDIT_OK\x1b")
