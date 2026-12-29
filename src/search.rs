@@ -146,7 +146,11 @@ fn entry(source: &Source, text: &str, query: &str, line: usize, start: u64) -> O
         label: format!(
             "{} · {}:{} · {}",
             source.title,
-            if source.note { "✎" } else { "чат" },
+            if source.note {
+                "✎"
+            } else {
+                tr!("чат", "chat")
+            },
             line,
             snippet
         ),
@@ -323,7 +327,10 @@ pub fn context(
     let changed = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "файл изменился, повторите поиск",
+            tr!(
+                "файл изменился, повторите поиск",
+                "the file has changed, search again"
+            ),
         )
     };
     if note {
@@ -342,7 +349,11 @@ pub fn context(
         let text = clean(searchable(&value)?);
         let user = value["type"] == "user"
             || crate::codex::event_kind(&value["payload"]) == Some("user_message");
-        let who = if user { "Вы" } else { "Агент" };
+        let who = if user {
+            tr!("Вы", "You")
+        } else {
+            tr!("Агент", "Agent")
+        };
         (!text.trim().is_empty()).then_some((who, text))
     };
     let mut lines = after.split(|byte| *byte == b'\n');

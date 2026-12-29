@@ -42,6 +42,7 @@ flowchart LR
 | `new_chat.rs` | Modal project selection and directory browsing |
 | `notes.rs` | Markdown files, migration and per-session editor visibility |
 | `config.rs` | XDG JSON configuration and replacement writes |
+| `i18n.rs` | Interface language and the `tr!` / `trf!` macros holding both texts |
 | `theme.rs`, `ui.rs` | Terminal palette, layout, panels and cursor placement |
 
 ## Sessions and titles

@@ -33,6 +33,9 @@ impl Default for LayoutConfig {
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UserConfig {
+    /// `ru` or `en`; without it the system locale decides.
+    #[serde(default)]
+    pub language: Option<String>,
     #[serde(default)]
     pub orange_accent: bool,
     #[serde(default)]
@@ -68,7 +71,13 @@ pub fn load() -> (UserConfig, Option<String>) {
     let Some(path) = config_path() else {
         return (
             UserConfig::default(),
-            Some("Не задан HOME для настроек".into()),
+            Some(
+                tr!(
+                    "Не задан HOME для настроек",
+                    "HOME is not set for the settings"
+                )
+                .into(),
+            ),
         );
     };
     match fs::read(&path) {
@@ -76,13 +85,19 @@ pub fn load() -> (UserConfig, Option<String>) {
             Ok(config) => (config, None),
             Err(error) => (
                 UserConfig::default(),
-                Some(format!("Настройки повреждены: {error}")),
+                Some(trf!(
+                    "Настройки повреждены: {error}",
+                    "The settings are damaged: {error}"
+                )),
             ),
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => (UserConfig::default(), None),
         Err(error) => (
             UserConfig::default(),
-            Some(format!("Не удалось прочитать настройки: {error}")),
+            Some(trf!(
+                "Не удалось прочитать настройки: {error}",
+                "Could not read the settings: {error}"
+            )),
         ),
     }
 }

@@ -102,7 +102,13 @@ impl PtyManager {
         }
         command.arg("--");
         command.arg(file);
-        self.spawn_session("file".into(), "Файл".into(), root, command, bounds)?;
+        self.spawn_session(
+            "file".into(),
+            tr!("Файл", "File").into(),
+            root,
+            command,
+            bounds,
+        )?;
         Ok(true)
     }
 }

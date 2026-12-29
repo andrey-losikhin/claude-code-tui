@@ -4,6 +4,12 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- The application is now VertuhAI: the command is `vertuhai`, the repository is `andrey-losikhin/vertuhai`. The `claude-code-tui` command remains as a link; settings and notes stay where they were.
+
+- English interface. The language follows the system locale; switch it from Alt+K or set `CCT_LANG`.
+
+- The z-flow commands for Claude Code and Codex are included in `flow/` with an installer that keeps your own files.
+
 - The desktop launcher is now named VertuhAI. Searching the menu for Claude still finds it.
 
 - Group open chats by project and task when several projects are open, with a count of chats waiting for you (Alt+W goes to the next one).
@@ -226,4 +232,4 @@ format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Ghostty/Kitty desktop installation and terminal palette support.
 - Linux unit/PTY CI, CodeQL, Dependabot, and community/security documentation.
 
-[Unreleased]: https://github.com/andrey-losikhin/claude-code-tui/commits/main
+[Unreleased]: https://github.com/andrey-losikhin/vertuhai/commits/main

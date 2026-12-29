@@ -2,12 +2,12 @@
 
 ## Supported versions
 
-Claude Code TUI is pre-1.0. Security fixes target the latest `main` revision.
+VertuhAI is pre-1.0. Security fixes target the latest `main` revision.
 Older revisions and modified builds are not separately supported.
 
 ## Reporting a vulnerability
 
-Please do not open a public issue. Use [GitHub private vulnerability reporting](https://github.com/andrey-losikhin/claude-code-tui/security/advisories/new).
+Please do not open a public issue. Use [GitHub private vulnerability reporting](https://github.com/andrey-losikhin/vertuhai/security/advisories/new).
 Include the revision, affected component, impact and reproduction with synthetic
 data. Never send real Claude transcripts, Markdown notes, auth files, tokens or
 private project paths. The maintainer coordinates fixes and disclosure based on

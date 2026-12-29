@@ -7,11 +7,11 @@ if [[ $# -gt 0 ]]; then
     if [[ $# -eq 2 && $1 == --terminal ]]; then
         terminal_kind=$2
     elif [[ $# -eq 1 && ($1 == --help || $1 == -h) ]]; then
-        echo 'Использование: ./run.sh [--terminal ghostty|kitty|here]'
-        echo 'Отдельное окно TUI; here — запуск в текущем терминале.'
+        say 'Использование: ./run.sh [--terminal ghostty|kitty|here]' 'Usage: ./run.sh [--terminal ghostty|kitty|here]'
+        say 'Отдельное окно TUI; here - запуск в текущем терминале.' 'Opens a separate window; here runs in the current terminal.'
         exit 0
     else
-        echo 'Использование: ./run.sh [--terminal ghostty|kitty|here]' >&2
+        say 'Использование: ./run.sh [--terminal ghostty|kitty|here]' 'Usage: ./run.sh [--terminal ghostty|kitty|here]' >&2
         exit 2
     fi
 fi
@@ -25,12 +25,12 @@ if [[ $terminal_kind == auto ]]; then
     fi
 fi
 case $terminal_kind in
-    ghostty|kitty) command -v "$terminal_kind" >/dev/null || { echo "Не найден $terminal_kind" >&2; exit 1; } ;;
+    ghostty|kitty) command -v "$terminal_kind" >/dev/null || { say "Не найден $terminal_kind" "$terminal_kind not found" >&2; exit 1; } ;;
     here) ;;
-    *) echo "Неизвестный терминал: $terminal_kind" >&2; exit 2 ;;
+    *) say "Неизвестный терминал: $terminal_kind" "Unknown terminal: $terminal_kind" >&2; exit 2 ;;
 esac
 tui_cargo_build build --manifest-path "$project_root/Cargo.toml" --target-dir "$project_root/target" --locked
-binary="$project_root/target/debug/claude-code-tui"
+binary="$project_root/target/debug/vertuhai"
 terminal_args=()
 if [[ $terminal_kind == kitty ]] && [[ $(fc-match -f '%{family}' 'CCT Agents' 2>/dev/null || true) == 'CCT Agents' ]]; then
     terminal_args+=(-o 'symbol_map U+F5000-U+F5001 CCT Agents' -o 'env CCT_AGENT_ICONS=1')

@@ -2,12 +2,18 @@
 pub struct Command {
     pub key: char,
     pub russian: char,
-    pub label: &'static str,
+    /// Russian and English names.
+    label: [&'static str; 2],
 }
 impl Command {
+    pub fn label(&self) -> &'static str {
+        self.label[usize::from(crate::i18n::english())]
+    }
     pub fn shortcut(&self) -> String {
         if self.key == self.russian {
             format!("Alt+{}", self.key)
+        } else if crate::i18n::english() {
+            format!("Alt+{}", self.key.to_ascii_uppercase())
         } else {
             format!(
                 "Alt+{}/{}",
@@ -71,137 +77,155 @@ pub const COMMANDS: &[Command] = &[
     Command {
         key: 'o',
         russian: 'щ',
-        label: "Менеджер рабочих сессий",
+        label: ["Менеджер рабочих сессий", "Workspace manager"],
     },
     Command {
         key: '1',
         russian: '1',
-        label: "Панель проектов",
+        label: ["Панель проектов", "Projects panel"],
     },
     Command {
         key: '2',
         russian: '2',
-        label: "Панель диалога",
+        label: ["Панель диалога", "Dialogue panel"],
     },
     Command {
         key: '3',
         russian: '3',
-        label: "Панель открытых сессий",
+        label: ["Панель открытых сессий", "Open chats panel"],
     },
     Command {
         key: '4',
         russian: '4',
-        label: "Панель заметки",
+        label: ["Панель заметки", "Note panel"],
     },
     Command {
         key: 'n',
         russian: 'т',
-        label: "Новый чат",
+        label: ["Новый чат", "New chat"],
     },
     Command {
         key: '6',
         russian: '6',
-        label: "Новый чат Codex",
+        label: ["Новый чат Codex", "New Codex chat"],
     },
     Command {
         key: 's',
         russian: 'ы',
-        label: "Быстро переключить чат",
+        label: ["Быстро переключить чат", "Switch chat quickly"],
     },
     Command {
         key: 'j',
         russian: 'о',
-        label: "Предыдущий чат",
+        label: ["Предыдущий чат", "Previous chat"],
     },
     Command {
         key: 'w',
         russian: 'ц',
-        label: "Следующий чат, ждущий ответа",
+        label: ["Следующий чат, ждущий ответа", "Next chat waiting for you"],
     },
     Command {
         key: 'f',
         russian: 'а',
-        label: "Поиск чатов · названия / всё содержимое",
+        label: [
+            "Поиск чатов · названия / всё содержимое",
+            "Chat search · titles / full content",
+        ],
     },
     Command {
         key: 'k',
         russian: 'л',
-        label: "Палитра команд",
+        label: ["Палитра команд", "Command palette"],
     },
     Command {
         key: 'h',
         russian: 'р',
-        label: "Все сочетания клавиш",
+        label: ["Все сочетания клавиш", "All keyboard shortcuts"],
     },
     Command {
         key: 'z',
         russian: 'я',
-        label: "Свернуть все проекты",
+        label: ["Свернуть все проекты", "Collapse all projects"],
     },
     Command {
         key: 'm',
         russian: 'ь',
-        label: "Открыть / скрыть заметку",
+        label: ["Открыть / скрыть заметку", "Open / hide the note"],
     },
     Command {
         key: 'l',
         russian: 'д',
-        label: "Каталог заметок",
+        label: ["Каталог заметок", "Notes catalog"],
     },
     Command {
         key: 'e',
         russian: 'у',
-        label: "Сохранить выделение в заметку",
+        label: [
+            "Сохранить выделение в заметку",
+            "Save the selection to the note",
+        ],
     },
     Command {
         key: 'u',
         russian: 'г',
-        label: "Скрыть / показать список проектов",
+        label: [
+            "Скрыть / показать список проектов",
+            "Hide / show the project list",
+        ],
     },
     Command {
         key: 'd',
         russian: 'в',
-        label: "Развернуть / восстановить чат",
+        label: [
+            "Развернуть / восстановить чат",
+            "Maximize / restore the chat",
+        ],
     },
     Command {
         key: 'i',
         russian: 'ш',
-        label: "Панель агентов",
+        label: ["Панель агентов", "Agents panel"],
     },
     Command {
         key: 'y',
         russian: 'н',
-        label: "Оранжевый акцент вкл/выкл",
+        label: ["Оранжевый акцент вкл/выкл", "Orange accent on/off"],
     },
     Command {
         key: 'g',
         russian: 'п',
-        label: "Файлы и Git",
+        label: ["Файлы и Git", "Files and Git"],
     },
     Command {
         key: 'p',
         russian: 'з',
-        label: "Проект: файлы, Git, тесты и терминал",
+        label: [
+            "Проект: файлы, Git, тесты и терминал",
+            "Project: files, Git, tests and terminal",
+        ],
     },
     Command {
         key: 'b',
         russian: 'и',
-        label: "Вывод активного чата в Neovim (также Alt+V/М)",
+        label: [
+            "Вывод активного чата в Neovim (также Alt+V/М)",
+            "Active chat output in Neovim (also Alt+V)",
+        ],
     },
     Command {
         key: 'c',
         russian: 'с',
-        label: "Выделение мышью / мышь CLI",
+        label: ["Выделение мышью / мышь CLI", "Mouse selection / CLI mouse"],
     },
     Command {
         key: 'x',
         russian: 'ч',
-        label: "Закрыть активный чат",
+        label: ["Закрыть активный чат", "Close the active chat"],
     },
     Command {
         key: 'q',
         russian: 'й',
-        label: "Выйти",
+        label: ["Выйти", "Quit"],
     },
 ];
 

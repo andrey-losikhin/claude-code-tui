@@ -109,8 +109,9 @@ impl NotesManager {
         text: &str,
     ) -> io::Result<()> {
         let file = self.ensure_note(id)?;
-        let fragment = format!(
+        let fragment = trf!(
             "\n\n## Фрагмент чата\n\n{}\n",
+            "\n\n## Chat fragment\n\n{}\n",
             text.lines()
                 .map(|line| format!("> {line}"))
                 .collect::<Vec<_>>()
@@ -139,13 +140,21 @@ impl NotesManager {
         if !valid_id(id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Некорректный ID сессии",
+                tr!("Некорректный ID сессии", "Invalid session ID"),
             ));
         }
         self.root
             .as_ref()
             .map(|root| root.join(format!("{id}.md")))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Не задан HOME для базы знаний"))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    tr!(
+                        "Не задан HOME для базы знаний",
+                        "HOME is not set for the knowledge base"
+                    ),
+                )
+            })
     }
 
     fn ensure_note(&mut self, id: &str) -> io::Result<PathBuf> {
@@ -159,7 +168,10 @@ impl NotesManager {
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Заметка должна быть обычным файлом",
+                    tr!(
+                        "Заметка должна быть обычным файлом",
+                        "The note must be a regular file"
+                    ),
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -188,7 +200,10 @@ impl NotesManager {
                 if !fs::symlink_metadata(&path)?.is_file() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "Заметка должна быть обычным файлом",
+                        tr!(
+                            "Заметка должна быть обычным файлом",
+                            "The note must be a regular file"
+                        ),
                     ));
                 }
             }

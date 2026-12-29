@@ -13,7 +13,7 @@ import termios
 import time
 
 REPO = Path(__file__).resolve().parents[1]
-BINARY = REPO / "target/debug/claude-code-tui"
+BINARY = REPO / "target/debug/vertuhai"
 
 
 class Tui:
@@ -22,7 +22,7 @@ class Tui:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(REPO)
-            os.execve(BINARY, [str(BINARY)], environment)
+            os.execve(BINARY, [str(BINARY)], dict(environment, CCT_LANG="ru"))
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 150, 0, 0))
         self.wait(lambda: "Проекты".encode() in self.data)
 

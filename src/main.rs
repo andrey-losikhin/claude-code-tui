@@ -1,3 +1,6 @@
+#[macro_use]
+mod i18n;
+
 mod app;
 mod chat_panel;
 mod chat_search;
@@ -61,12 +64,16 @@ fn main() -> io::Result<()> {
         EnableMouseCapture,
         event::EnableBracketedPaste
     )?;
+    i18n::init(config::load().0.language.as_deref());
     let mut app = app::App::load();
     let theme = theme::Theme::from_environment();
     let bridge = match events::EventBridge::new() {
         Ok(bridge) => Some(bridge),
         Err(error) => {
-            app.status = format!("События CLI недоступны, статус неизвестен: {error}");
+            app.status = trf!(
+                "События CLI недоступны, статус неизвестен: {error}",
+                "CLI events are unavailable, status unknown: {error}"
+            );
             None
         }
     };
@@ -149,7 +156,11 @@ fn main() -> io::Result<()> {
         if active_finished && !rt.notes.exit_requested {
             rt.app.focus_projects();
             rt.app.selected_session = None;
-            rt.app.status = "CLI завершён · чат убран из открытых".to_owned();
+            rt.app.status = tr!(
+                "CLI завершён · чат убран из открытых",
+                "The CLI exited · chat removed from the open list"
+            )
+            .to_owned();
         }
         if completed
             || (!rt.app.input_active() && last_history_refresh.elapsed() >= Duration::from_secs(2))
@@ -176,9 +187,10 @@ fn main() -> io::Result<()> {
             rt.workspace_manager.check_last(&rt.app);
             let last = rt.workspace_manager.last_chats();
             if last > 0 && rt.processes.running_ids().is_empty() {
-                rt.app
-                    .status
-                    .push_str(&format!(" · прошлые чаты: {last}, Alt+O открыть"));
+                rt.app.status.push_str(&trf!(
+                    " · прошлые чаты: {last}, Alt+O открыть",
+                    " · previous chats: {last}, Alt+O to open"
+                ));
             }
             // An open search was built without the saved chats.
             rt.search_query_sent.clear();
@@ -390,7 +402,11 @@ fn main() -> io::Result<()> {
                 if matches!(input,Event::Key(k) if k.code==KeyCode::Esc && k.kind==KeyEventKind::Press)
                 {
                     rt.app.new_chat_dialog = None;
-                    rt.app.status = "Git продолжает работу · проверьте git worktree list".into();
+                    rt.app.status = tr!(
+                        "Git продолжает работу · проверьте git worktree list",
+                        "Git is still running · check git worktree list"
+                    )
+                    .into();
                 }
                 continue;
             }
@@ -431,9 +447,16 @@ fn close_chat(app: &mut app::App, processes: &mut pty::PtyManager) {
     }
     app.focus_projects();
     app.status = match result {
-        Ok(Some(_)) => "Чат закрыт; сессию можно открыть снова".to_owned(),
-        Ok(None) => "Нет открытого чата".to_owned(),
-        Err(error) => format!("Не удалось закрыть чат: {error}"),
+        Ok(Some(_)) => tr!(
+            "Чат закрыт; сессию можно открыть снова",
+            "Chat closed; the session can be opened again"
+        )
+        .to_owned(),
+        Ok(None) => tr!("Нет открытого чата", "No open chat").to_owned(),
+        Err(error) => trf!(
+            "Не удалось закрыть чат: {error}",
+            "Could not close the chat: {error}"
+        ),
     };
 }
 
@@ -465,10 +488,19 @@ fn focus_numbered_panel(
                     .unwrap_or(bounds);
                 match notes.open(id, project, area) {
                     Ok(()) => app.focused_panel = panel,
-                    Err(error) => app.status = format!("Не удалось открыть заметку: {error}"),
+                    Err(error) => {
+                        app.status = trf!(
+                            "Не удалось открыть заметку: {error}",
+                            "Could not open the note: {error}"
+                        )
+                    }
                 }
             } else {
-                app.status = "Alt+4: сначала откройте чат для заметки".into();
+                app.status = tr!(
+                    "Alt+4: сначала откройте чат для заметки",
+                    "Alt+4: open a chat first to use its note"
+                )
+                .into();
             }
         }
     }
@@ -592,14 +624,14 @@ fn handle_mouse(
             notes.cancel_exit();
         }
         if let Err(error) = processes.send_mouse(mouse, chat) {
-            app.status = format!("Ошибка мыши CLI: {error}");
+            app.status = trf!("Ошибка мыши CLI: {error}", "CLI mouse error: {error}");
         }
     } else if let Some(area) = note.filter(|area| area.contains(point)) {
         if click {
             app.focused_panel = FocusPanel::Notes;
         }
         if let Err(error) = notes.send_mouse(mouse, area) {
-            app.status = format!("Ошибка мыши nvim: {error}");
+            app.status = trf!("Ошибка мыши nvim: {error}", "nvim mouse error: {error}");
         }
     }
     Ok(())
@@ -628,11 +660,14 @@ fn confirm_app_exit(
     let mut popup = workspace::Popup::new(
         workspace::Kind::Exit,
         vec![workspace::Entry {
-            label: format!("Выйти и остановить работающие чаты: {working}"),
+            label: trf!(
+                "Выйти и остановить работающие чаты: {working}",
+                "Quit and stop working chats: {working}"
+            ),
             target: workspace::Target::Exit,
         }],
     );
-    popup.hint = "Enter выйти".into();
+    popup.hint = tr!("Enter выйти", "Enter to quit").into();
     app.popup = Some(popup);
 }
 
@@ -654,14 +689,20 @@ fn request_app_exit(
             if !ready {
                 app.maximized = false;
                 app.focused_panel = FocusPanel::Notes;
-                app.status =
-                    "Выход: подтвердите сохранение в nvim · Alt+↑ отменить выход".to_owned();
+                app.status = tr!(
+                    "Выход: подтвердите сохранение в nvim · Alt+↑ отменить выход",
+                    "Quitting: confirm saving in nvim · Alt+↑ cancel"
+                )
+                .to_owned();
             }
         }
         Err(error) => {
             app.should_quit = false;
             app.focused_panel = FocusPanel::Notes;
-            app.status = format!("Не удалось завершить nvim: {error}");
+            app.status = trf!(
+                "Не удалось завершить nvim: {error}",
+                "Could not stop nvim: {error}"
+            );
         }
     }
 }
@@ -825,10 +866,8 @@ impl OutputSnapshot {
     fn create(text: &str) -> io::Result<Self> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let path = std::env::temp_dir().join(format!(
-            "claude-code-tui-output-{}.txt",
-            uuid::Uuid::new_v4()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("vertuhai-output-{}.txt", uuid::Uuid::new_v4()));
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -897,7 +936,7 @@ fn start_cli_action(
             app.armed = None;
             let result = processes.start(
                 None,
-                format!("ревью · {slug}"),
+                trf!("ревью · {slug}", "review · {slug}"),
                 &path,
                 if is_codex {
                     pty::Launch::Codex(Some(&prompt))
@@ -975,10 +1014,10 @@ fn start_cli_action(
                 .file_name()
                 .map(std::path::Path::new)
                 .map(new_chat::display_path)
-                .unwrap_or_else(|| "Новый чат".to_owned());
+                .unwrap_or_else(|| tr!("Новый чат", "New chat").to_owned());
             processes.start(
                 None,
-                format!("Новый чат · {title}"),
+                trf!("Новый чат · {title}", "New chat · {title}"),
                 &project_path,
                 if is_codex {
                     pty::Launch::Codex(None)
@@ -1000,14 +1039,19 @@ fn start_cli_action(
             let config_warning = new_project.and_then(|path| app.finish_new_chat(path));
             app.select_session_id(Some(&id), processes.active_project_path());
             app.focused_panel = FocusPanel::Dialogue;
-            app.status = "CLI-сессия открыта · Alt+стрелки панели · Alt+X закрыть".to_owned();
+            app.status = tr!(
+                "CLI-сессия открыта · Alt+стрелки панели · Alt+X закрыть",
+                "CLI session open · Alt+arrows panels · Alt+X close"
+            )
+            .to_owned();
             if let Some(warning) = config_warning {
                 app.status.push_str(&format!(" · {warning}"));
             }
         }
         Err(error) => {
-            app.status = format!(
+            app.status = trf!(
                 "Не удалось открыть {}: {error}",
+                "Could not open {}: {error}",
                 if is_codex { "Codex" } else { "Claude Code" }
             );
             if let Some(dialog) = &mut app.new_chat_dialog {
@@ -1033,7 +1077,10 @@ fn forward_viewer(
         _ => Ok(()),
     };
     if let Err(error) = result {
-        app.status = format!("Ошибка просмотра вывода: {error}");
+        app.status = trf!(
+            "Ошибка просмотра вывода: {error}",
+            "Output viewer error: {error}"
+        );
     }
 }
 

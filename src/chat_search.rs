@@ -139,9 +139,9 @@ impl State {
                     hit.1 = format!(
                         "{} · {}",
                         if note.is_some() {
-                            "Заметка"
+                            tr!("Заметка", "Note")
                         } else {
-                            "Сообщение"
+                            tr!("Сообщение", "Message")
                         },
                         clean(line, 180)
                     );
@@ -194,11 +194,19 @@ impl State {
                 .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
                 .collect();
             if limited {
-                text.push_str("\n\n… Показаны первые 256 KiB заметки");
+                text.push_str(tr!(
+                    "\n\n… Показаны первые 256 KiB заметки",
+                    "\n\n… Only the first 256 KiB of the note are shown"
+                ));
             }
             Ok::<_, std::io::Error>(text)
         })()
-        .unwrap_or_else(|e| format!("Не удалось прочитать заметку: {e}"));
+        .unwrap_or_else(|e| {
+            trf!(
+                "Не удалось прочитать заметку: {e}",
+                "Could not read the note: {e}"
+            )
+        });
         self.preview = Some(Preview {
             title: row.title.clone(),
             text,
@@ -218,7 +226,10 @@ impl State {
         };
         let context = crate::search::context(&place.path, place.offset, place.note, query)
             .unwrap_or_else(|error| crate::search::Context {
-                text: format!("Не удалось прочитать совпадение: {error}"),
+                text: trf!(
+                    "Не удалось прочитать совпадение: {error}",
+                    "Could not read the match: {error}"
+                ),
                 hit: 0,
             });
         self.preview = Some(Preview {
@@ -284,7 +295,7 @@ pub fn key(popup: &mut Popup, key: KeyCode) -> Option<Target> {
                 .get(popup.selected)
                 .is_some_and(|row| row.note.is_none())
             {
-                popup.hint = "У этого чата нет заметки".into();
+                popup.hint = tr!("У этого чата нет заметки", "This chat has no note").into();
             }
             state.preview_note(popup.selected);
             None
@@ -306,7 +317,11 @@ pub fn key(popup: &mut Popup, key: KeyCode) -> Option<Target> {
             if let Some(index) = index {
                 let opened = state.preview_hit(popup.selected, index, &popup.query);
                 if !opened && shown.is_none() {
-                    popup.hint = "Нет совпадений в тексте: включите галку и введите запрос".into();
+                    popup.hint = tr!(
+                        "Нет совпадений в тексте: включите галку и введите запрос",
+                        "No matches in the text: tick the box and type a query"
+                    )
+                    .into();
                 }
             }
             None
@@ -490,14 +505,17 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     frame.render_widget(Clear, area);
     if area.width < 24 || area.height < 9 {
         frame.render_widget(
-            Paragraph::new("Поиск: увеличьте окно терминала · Esc закрыть")
-                .wrap(Wrap { trim: false }),
+            Paragraph::new(tr!(
+                "Поиск: увеличьте окно терминала · Esc закрыть",
+                "Search: enlarge the terminal window · Esc close"
+            ))
+            .wrap(Wrap { trim: false }),
             area,
         );
         return HitBoxes::default();
     }
     let outer = Block::bordered()
-        .title("Поиск чатов")
+        .title(tr!("Поиск чатов", "Chat search"))
         .border_style(theme.focused_border(true));
     let inner = outer.inner(area);
     frame.render_widget(outer, area);
@@ -521,9 +539,9 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
             .map(|(_, slug)| format!("[{slug}] "))
             .unwrap_or_default(),
         if state.all {
-            "Запрос"
+            tr!("Запрос", "Query")
         } else {
-            "Название"
+            tr!("Название", "Title")
         },
         clean(&popup.query, 1000)
     );
@@ -539,8 +557,9 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
             .style(query_style),
         parts[0],
     );
-    let scope = format!(
+    let scope = trf!(
         "[{}] По всему содержимому · сообщения и заметки",
+        "[{}] Full content · messages and notes",
         if state.all { "✓" } else { " " }
     );
     frame.render_widget(
@@ -564,11 +583,17 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     let wide = table_area.width >= 75;
     let medium = table_area.width >= 40;
     let headers: Vec<&str> = if wide {
-        vec!["Проект", "Чат", "Совп.", "✎", "Где найдено"]
+        vec![
+            tr!("Проект", "Project"),
+            tr!("Чат", "Chat"),
+            tr!("Совп.", "Hits"),
+            "✎",
+            tr!("Где найдено", "Found in"),
+        ]
     } else if medium {
-        vec!["Проект", "Чат", "✎"]
+        vec![tr!("Проект", "Project"), tr!("Чат", "Chat"), "✎"]
     } else {
-        vec!["Чат", "✎"]
+        vec![tr!("Чат", "Chat"), "✎"]
     };
     let widths: Vec<Constraint> = if wide {
         vec![
@@ -625,10 +650,10 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     frame.render_stateful_widget(table, table_area, &mut state.table);
     if state.rows.is_empty() {
         frame.render_widget(
-            Paragraph::new(if popup.hint.starts_with("Поиск…") {
-                "Поиск…"
+            Paragraph::new(if popup.hint.starts_with(tr!("Поиск…", "Searching…")) {
+                tr!("Поиск…", "Searching…")
             } else {
-                "Чаты не найдены"
+                tr!("Чаты не найдены", "No chats found")
             }),
             Rect {
                 y: table_area.y.saturating_add(1),
@@ -644,15 +669,16 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
         let title = clean(&preview.title, 80);
         let block = Block::bordered()
             .title(match &preview.hit {
-                Some(hit) => format!(
+                Some(hit) => trf!(
                     "{title} · совпадение {} из {} · ←/→",
+                    "{title} · match {} of {} · ←/→",
                     hit.index + 1,
                     state
                         .rows
                         .get(popup.selected)
                         .map_or(0, |row| row.places.len())
                 ),
-                None => format!("✎ {title} · сохранённая заметка"),
+                None => trf!("✎ {title} · сохранённая заметка", "✎ {title} · saved note"),
             })
             .border_style(theme.focused_border(state.focus == Focus::Preview));
         let width = usize::from(block.inner(area).width.max(1));
@@ -690,8 +716,9 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
         frame.render_widget(paragraph.scroll((preview.scroll, 0)).block(block), area);
     }
     frame.render_widget(
-        Paragraph::new(format!(
+        Paragraph::new(trf!(
             "{} чатов · {}фокус: {} · {}",
+            "Chats: {} · {}focus: {} · {}",
             state.rows.len(),
             state
                 .rows
@@ -700,10 +727,10 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
                 .map(|slug| format!("{slug} · "))
                 .unwrap_or_default(),
             match state.focus {
-                Focus::Query => "запрос",
-                Focus::Scope => "галка",
-                Focus::Results => "таблица",
-                Focus::Preview => "просмотр",
+                Focus::Query => tr!("запрос", "query"),
+                Focus::Scope => tr!("галка", "checkbox"),
+                Focus::Results => tr!("таблица", "results"),
+                Focus::Preview => tr!("просмотр", "preview"),
             },
             popup.hint
         )),
@@ -711,7 +738,7 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
     );
     frame.render_widget(
         Paragraph::new(
-            "Enter диалог · → совпадения · Т/N заметка · Esc назад\nTab фокус · Space галка · Alt+Space z-flow",
+            tr!("Enter диалог · → совпадения · Т/N заметка · Esc назад\nTab фокус · Space галка · Alt+Space z-flow", "Enter dialogue · → matches · N note · Esc back\nTab focus · Space checkbox · Alt+Space z-flow"),
         ),
         parts[4],
     );

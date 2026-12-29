@@ -60,17 +60,30 @@ impl Runtime {
                 && let Some(popup) = &mut self.app.popup
             {
                 popup.hint = match result {
-                    Ok(true) => "Команда скопирована".into(),
-                    Ok(false) => "Команда отправлена через OSC 52".into(),
-                    Err(e) => format!("Ошибка копирования: {e}"),
+                    Ok(true) => tr!("Команда скопирована", "Command copied").into(),
+                    Ok(false) => tr!(
+                        "Команда отправлена через OSC 52",
+                        "Command sent through OSC 52"
+                    )
+                    .into(),
+                    Err(e) => trf!("Ошибка копирования: {e}", "Copy error: {e}"),
                 };
             } else {
                 self.app.status = match result {
-                    Ok(true) => "Выделенный текст чата скопирован".to_owned(),
-                    Ok(false) => {
-                        "Текст чата отправлен в буфер обмена терминала (OSC 52)".to_owned()
-                    }
-                    Err(error) => format!("Не удалось скопировать текст: {error}"),
+                    Ok(true) => tr!(
+                        "Выделенный текст чата скопирован",
+                        "Selected chat text copied"
+                    )
+                    .to_owned(),
+                    Ok(false) => tr!(
+                        "Текст чата отправлен в буфер обмена терминала (OSC 52)",
+                        "Chat text sent to the terminal clipboard (OSC 52)"
+                    )
+                    .to_owned(),
+                    Err(error) => trf!(
+                        "Не удалось скопировать текст: {error}",
+                        "Could not copy the text: {error}"
+                    ),
                 };
             }
         }
@@ -191,7 +204,7 @@ impl Runtime {
                     state.titles(&popup.query);
                 }
                 popup.selected = 0;
-                popup.hint = "По названиям".into();
+                popup.hint = tr!("По названиям", "By title").into();
                 chat_search::publish(&mut popup);
                 if all && !popup.query.trim().is_empty() {
                     let mut sources = search::sources(
@@ -210,12 +223,20 @@ impl Runtime {
                         .is_some()
                     {
                         self.search_query_sent = request;
-                        popup.hint = "Поиск… по сообщениям и заметкам".into();
+                        popup.hint = tr!(
+                            "Поиск… по сообщениям и заметкам",
+                            "Searching… messages and notes"
+                        )
+                        .into();
                     }
                 } else {
                     self.search_query_sent = request;
                     if all {
-                        popup.hint = "Введите запрос для поиска по содержимому".into();
+                        popup.hint = tr!(
+                            "Введите запрос для поиска по содержимому",
+                            "Type a query to search the content"
+                        )
+                        .into();
                     }
                 }
             }
@@ -232,11 +253,12 @@ impl Runtime {
                         .unwrap_or(0);
                 }
                 chat_search::publish(&mut popup);
-                popup.hint = format!(
+                popup.hint = trf!(
                     "По всему · {} пропущено{}",
+                    "Full content · {} skipped{}",
                     result.skipped,
                     if result.limited {
-                        " · достигнут лимит поиска"
+                        tr!(" · достигнут лимит поиска", " · search limit reached")
                     } else {
                         ""
                     }
@@ -395,12 +417,12 @@ impl Runtime {
                     popup.hint = match flow::prompt(&path, &slug, codex, None) {
                         Ok(text) => {
                             self.clipboard.copy(text, true);
-                            "Копирование…".into()
+                            tr!("Копирование…", "Copying…").into()
                         }
-                        Err(e) => format!("Ошибка копирования: {e}"),
+                        Err(e) => trf!("Ошибка копирования: {e}", "Copy error: {e}"),
                     };
                 } else {
-                    popup.hint = "Команда z-flow не найдена".into();
+                    popup.hint = tr!("Команда z-flow не найдена", "No z-flow command found").into();
                 }
                 return Ok(None);
             }
@@ -411,7 +433,7 @@ impl Runtime {
                 't' if self.app.popup.is_none() => {
                     self.chat_panel = chat_panel::Panel::open(&self.processes);
                     if self.chat_panel.is_none() {
-                        self.app.status = "Нет открытых чатов".into();
+                        self.app.status = tr!("Нет открытых чатов", "No open chats").into();
                     }
                 }
                 's' => self.app.popup = Some(flow::panel(&self.app)),
@@ -421,7 +443,7 @@ impl Runtime {
                 'b' if self.app.popup.is_none() => {
                     match flow::chat_to_bind(&self.app, self.processes.active_id()) {
                         Some(id) => self.app.popup = Some(flow::bind_panel(&self.app, &id)),
-                        None => self.app.status = "Выберите чат".into(),
+                        None => self.app.status = tr!("Выберите чат", "Select a chat").into(),
                     }
                 }
                 'n' if self.app.popup.is_none() => {
@@ -460,8 +482,11 @@ impl Runtime {
                                 && let Some(id) = flow::chat_to_bind(&self.app, active)
                             {
                                 let mut popup = flow::bind_panel(&self.app, &id);
-                                popup.hint =
-                                    "Чат без задачи: выберите её и повторите Alt+Space R".into();
+                                popup.hint = tr!(
+                                    "Чат без задачи: выберите её и повторите Alt+Space R",
+                                    "The chat has no task: pick one and press Alt+Space R again"
+                                )
+                                .into();
                                 self.app.popup = Some(popup);
                             } else {
                                 self.app.status = reason;
@@ -506,7 +531,11 @@ impl Runtime {
                             view.chat_area,
                         )?;
                     } else {
-                        self.app.status = "Выберите задачу z-flow · Alt+Space S".into();
+                        self.app.status = tr!(
+                            "Выберите задачу z-flow · Alt+Space S",
+                            "Select a z-flow task · Alt+Space S"
+                        )
+                        .into();
                     }
                 }
                 _ => {}
@@ -727,7 +756,12 @@ impl Runtime {
                         Ok(snapshot)
                     }) {
                     Ok(snapshot) => self.output_snapshot = Some(snapshot),
-                    Err(e) => self.app.status = format!("Не удалось открыть {name}: {e}"),
+                    Err(e) => {
+                        self.app.status = trf!(
+                            "Не удалось открыть {name}: {e}",
+                            "Could not open {name}: {e}"
+                        )
+                    }
                 }
                 return Ok(None);
             }
@@ -741,6 +775,7 @@ impl Runtime {
                 );
                 return Ok(None);
             }
+            workspace::Target::Language => self.app.toggle_language(),
             workspace::Target::Notify(desktop) => {
                 self.app.toggle_notification(desktop);
                 return Ok(None);
@@ -766,7 +801,7 @@ impl Runtime {
                     })
                     .collect();
                 let mut popup = workspace::Popup::new(workspace::Kind::Hidden, entries);
-                popup.hint = "Enter вернуть в список".into();
+                popup.hint = tr!("Enter вернуть в список", "Enter to return it to the list").into();
                 self.app.popup = Some(popup);
                 return Ok(None);
             }
@@ -791,12 +826,12 @@ impl Runtime {
             workspace::Target::Bind(id, slug) => {
                 let armed = self.app.armed.as_ref().is_some_and(|arm| arm.id == id);
                 let mut status = slug.as_ref().map_or_else(
-                    || "Привязка снята".to_owned(),
-                    |slug| format!("Чат привязан к {slug}"),
+                    || tr!("Привязка снята", "Link removed").to_owned(),
+                    |slug| trf!("Чат привязан к {slug}", "Chat linked to {slug}"),
                 );
                 if self.app.bind_flow(&id, slug) {
                     if armed {
-                        status.push_str(" · автоперенос снят");
+                        status.push_str(tr!(" · автоперенос снят", " · auto handoff off"));
                     }
                     self.app.sync_live_sessions(&self.processes.open_sessions());
                     self.app.status = status;
@@ -819,7 +854,10 @@ impl Runtime {
                         ) {
                             Ok(()) => self.app.focused_panel = FocusPanel::Notes,
                             Err(error) => {
-                                self.app.status = format!("Не удалось открыть заметку: {error}")
+                                self.app.status = trf!(
+                                    "Не удалось открыть заметку: {error}",
+                                    "Could not open the note: {error}"
+                                )
                             }
                         }
                     }
@@ -829,7 +867,10 @@ impl Runtime {
                         path.parent().unwrap_or(&path),
                         view.bounds,
                     ) {
-                        self.app.status = format!("Не удалось открыть заметку: {error}");
+                        self.app.status = trf!(
+                            "Не удалось открыть заметку: {error}",
+                            "Could not open the note: {error}"
+                        );
                     }
                 }
                 return Ok(None);
@@ -849,7 +890,10 @@ impl Runtime {
                         view.bounds,
                         line,
                     ) {
-                        self.app.status = format!("Не удалось открыть результат: {error}");
+                        self.app.status = trf!(
+                            "Не удалось открыть результат: {error}",
+                            "Could not open the result: {error}"
+                        );
                     }
                 } else {
                     let action = self.app.resume_id(id, project.clone());
@@ -865,7 +909,10 @@ impl Runtime {
                     }) {
                         Ok(snapshot) => self.output_snapshot = Some(snapshot),
                         Err(error) => {
-                            self.app.status = format!("Не удалось открыть результат: {error}")
+                            self.app.status = trf!(
+                                "Не удалось открыть результат: {error}",
+                                "Could not open the result: {error}"
+                            )
                         }
                     }
                 }
@@ -952,7 +999,11 @@ impl Runtime {
                 }
                 'p' => {
                     if self.notes.exit_requested {
-                        self.app.status = "Сначала завершите работу с заметками".into();
+                        self.app.status = tr!(
+                            "Сначала завершите работу с заметками",
+                            "Finish working with the notes first"
+                        )
+                        .into();
                         return Ok(None);
                     }
                     if let (Some(id), Some(project)) = (
@@ -964,12 +1015,19 @@ impl Runtime {
                         } else if let Err(error) =
                             self.tools.start_project(id, project, None, view.bounds)
                         {
-                            self.app.status = format!("Не удалось открыть проект: {error}");
+                            self.app.status = trf!(
+                                "Не удалось открыть проект: {error}",
+                                "Could not open the project: {error}"
+                            );
                         }
                     } else if let Some(id) = self.tools.running_ids().first() {
                         self.tools.select_active(Some(id));
                     } else {
-                        self.app.status = "Сначала откройте чат проекта".into();
+                        self.app.status = tr!(
+                            "Сначала откройте чат проекта",
+                            "Open a chat of the project first"
+                        )
+                        .into();
                     }
                     return Ok(None);
                 }
@@ -1018,7 +1076,8 @@ impl Runtime {
                             view.chat_area,
                         )?;
                     } else {
-                        self.app.status = "Нет чатов, ждущих ответа".into();
+                        self.app.status =
+                            tr!("Нет чатов, ждущих ответа", "No chats are waiting for you").into();
                     }
                     return Ok(None);
                 }
@@ -1085,15 +1144,25 @@ impl Runtime {
                         ) {
                             Ok(()) => {
                                 self.app.focused_panel = FocusPanel::Notes;
-                                self.app.status =
-                                    "Фрагмент добавлен в заметку · :w сохранить".into();
+                                self.app.status = tr!(
+                                    "Фрагмент добавлен в заметку · :w сохранить",
+                                    "Fragment added to the note · :w to save"
+                                )
+                                .into();
                             }
                             Err(error) => {
-                                self.app.status = format!("Не удалось добавить фрагмент: {error}")
+                                self.app.status = trf!(
+                                    "Не удалось добавить фрагмент: {error}",
+                                    "Could not add the fragment: {error}"
+                                )
                             }
                         }
                     } else {
-                        self.app.status = "Сначала выделите текст мышью в открытом чате".into();
+                        self.app.status = tr!(
+                            "Сначала выделите текст мышью в открытом чате",
+                            "Select text with the mouse in an open chat first"
+                        )
+                        .into();
                     }
                     return Ok(None);
                 }
@@ -1107,26 +1176,38 @@ impl Runtime {
                         commands::COMMANDS
                             .iter()
                             .map(|command| workspace::Entry {
-                                label: format!("{} · {}", command.label, command.shortcut()),
+                                label: format!("{} · {}", command.label(), command.shortcut()),
                                 target: workspace::Target::Command(command.key),
                             })
                             .chain(
-                                [(true, "Desktop уведомления"), (false, "Звук уведомлений")].map(
-                                    |(desktop, name)| workspace::Entry {
+                                [
+                                    (true, tr!("Desktop уведомления", "Desktop notifications")),
+                                    (false, tr!("Звук уведомлений", "Notification sound")),
+                                ]
+                                .map(|(desktop, name)| {
+                                    workspace::Entry {
                                         label: format!(
                                             "{name}: {}",
                                             if self.app.notification_enabled(desktop) {
-                                                "выключить"
+                                                tr!("выключить", "turn off")
                                             } else {
-                                                "включить"
+                                                tr!("включить", "turn on")
                                             }
                                         ),
                                         target: workspace::Target::Notify(desktop),
-                                    },
-                                ),
+                                    }
+                                }),
                             )
+                            .chain(std::iter::once(workspace::Entry {
+                                label: tr!("Язык / Language: English", "Language / Язык: русский")
+                                    .into(),
+                                target: workspace::Target::Language,
+                            }))
                             .chain((hidden > 0).then(|| workspace::Entry {
-                                label: format!("Скрытые проекты: {hidden}"),
+                                label: trf!(
+                                    "Скрытые проекты: {hidden}",
+                                    "Hidden projects: {hidden}"
+                                ),
                                 target: workspace::Target::HiddenProjects,
                             }))
                             .collect()
@@ -1148,9 +1229,15 @@ impl Runtime {
             if shortcut == 'c' {
                 self.chat_selection_enabled = !self.chat_selection_enabled;
                 self.app.status = if self.chat_selection_enabled {
-                    "Мышь: выделение только чата · копирование при отпускании"
+                    tr!(
+                        "Мышь: выделение только чата · копирование при отпускании",
+                        "Mouse: selects chat text only · copies on release"
+                    )
                 } else {
-                    "Мышь передаётся CLI/nvim · Alt+C вернуть выделение чата"
+                    tr!(
+                        "Мышь передаётся CLI/nvim · Alt+C вернуть выделение чата",
+                        "Mouse goes to the CLI/nvim · Alt+C restores chat selection"
+                    )
                 }
                 .to_owned();
                 return Ok(None);
@@ -1173,11 +1260,18 @@ impl Runtime {
                     }) {
                         Ok(snapshot) => self.output_snapshot = Some(snapshot),
                         Err(error) => {
-                            self.app.status = format!("Не удалось открыть вывод в nvim: {error}")
+                            self.app.status = trf!(
+                                "Не удалось открыть вывод в nvim: {error}",
+                                "Could not open the output in nvim: {error}"
+                            )
                         }
                     }
                 } else {
-                    self.app.status = "Сначала откройте чат для просмотра вывода".to_owned();
+                    self.app.status = tr!(
+                        "Сначала откройте чат для просмотра вывода",
+                        "Open a chat first to view its output"
+                    )
+                    .to_owned();
                 }
                 return Ok(None);
             }
@@ -1227,7 +1321,7 @@ impl Runtime {
                         _ => Ok(()),
                     };
                     if let Err(error) = result {
-                        self.app.status = format!("Ошибка вставки: {error}");
+                        self.app.status = trf!("Ошибка вставки: {error}", "Paste error: {error}");
                     }
                 }
             }
@@ -1281,8 +1375,11 @@ impl Runtime {
                         || mouse.column.saturating_add(1) == view.chat_area.x)
                 {
                     self.layout_drag = Some(0);
-                    self.app.status =
-                        "Ширина панелей · перетащите границу · отпустите для сохранения".into();
+                    self.app.status = tr!(
+                        "Ширина панелей · перетащите границу · отпустите для сохранения",
+                        "Panel width · drag the border · release to save"
+                    )
+                    .into();
                     return Ok(());
                 }
                 if !self.app.layout().sidebar_hidden
@@ -1291,8 +1388,11 @@ impl Runtime {
                         || mouse.row.saturating_add(1) == self.mouse_layout.sessions.y)
                 {
                     self.layout_drag = Some(2);
-                    self.app.status =
-                        "Размер панелей · перетащите границу · отпустите для сохранения".into();
+                    self.app.status = tr!(
+                        "Размер панелей · перетащите границу · отпустите для сохранения",
+                        "Panel size · drag the border · release to save"
+                    )
+                    .into();
                     return Ok(());
                 }
                 if view.note_area.is_some_and(|area| {
@@ -1300,9 +1400,11 @@ impl Runtime {
                         && (mouse.row == area.y || mouse.row.saturating_add(1) == area.y)
                 }) {
                     self.layout_drag = Some(1);
-                    self.app.status =
-                        "Высота чата/заметки · перетащите границу · отпустите для сохранения"
-                            .into();
+                    self.app.status = tr!(
+                        "Высота чата/заметки · перетащите границу · отпустите для сохранения",
+                        "Chat/note height · drag the border · release to save"
+                    )
+                    .into();
                     return Ok(());
                 }
             }
@@ -1448,7 +1550,7 @@ impl Runtime {
                         self.app.focused_panel = FocusPanel::Dialogue;
                     }
                 } else {
-                    self.app.status = "Нет открытых чатов".into();
+                    self.app.status = tr!("Нет открытых чатов", "No open chats").into();
                 }
                 return Ok(());
             }
@@ -1474,7 +1576,11 @@ impl Runtime {
                     .active_id()
                     .is_some_and(|id| self.tools.is_running(id))
                 {
-                    self.app.status = "Закройте проект через Alt+P и :qa".into();
+                    self.app.status = tr!(
+                        "Закройте проект через Alt+P и :qa",
+                        "Close the project with Alt+P and :qa"
+                    )
+                    .into();
                     return Ok(());
                 }
                 let working = self.processes.open_sessions().into_iter().find(|session| {
@@ -1487,11 +1593,11 @@ impl Runtime {
                     let mut popup = workspace::Popup::new(
                         workspace::Kind::Close,
                         vec![workspace::Entry {
-                            label: format!("Закрыть «{}»", session.title),
+                            label: trf!("Закрыть «{}»", "Close \"{}\"", session.title),
                             target: workspace::Target::Close(session.id),
                         }],
                     );
-                    popup.hint = "Enter закрыть чат".into();
+                    popup.hint = tr!("Enter закрыть чат", "Enter to close the chat").into();
                     self.app.popup = Some(popup);
                 } else {
                     close_chat(&mut self.app, &mut self.processes);
@@ -1515,21 +1621,33 @@ impl Runtime {
                     {
                         Ok(true) => {
                             self.app.focused_panel = FocusPanel::Notes;
-                            self.app.status =
-                                "Заметка открыта · :w сохранить · Alt+M скрыть · Alt+↑ чат"
-                                    .to_owned();
+                            self.app.status = tr!(
+                                "Заметка открыта · :w сохранить · Alt+M скрыть · Alt+↑ чат",
+                                "Note open · :w save · Alt+M hide · Alt+↑ chat"
+                            )
+                            .to_owned();
                         }
                         Ok(false) => {
                             self.app.focused_panel = FocusPanel::Dialogue;
-                            self.app.status =
-                                "Заметка скрыта; буфер nvim сохранён в памяти".to_owned();
+                            self.app.status = tr!(
+                                "Заметка скрыта; буфер nvim сохранён в памяти",
+                                "Note hidden; the nvim buffer is kept in memory"
+                            )
+                            .to_owned();
                         }
                         Err(error) => {
-                            self.app.status = format!("Не удалось открыть заметку: {error}")
+                            self.app.status = trf!(
+                                "Не удалось открыть заметку: {error}",
+                                "Could not open the note: {error}"
+                            )
                         }
                     }
                 } else {
-                    self.app.status = "Сначала откройте чат для заметки".to_owned();
+                    self.app.status = tr!(
+                        "Сначала откройте чат для заметки",
+                        "Open a chat first to use its note"
+                    )
+                    .to_owned();
                 }
             } else if matches!(key.code, KeyCode::Char(character) if app::App::shortcut_character(character) == 'n')
                 && !self.app.input_active()
@@ -1571,7 +1689,8 @@ impl Runtime {
                         self.processes.active_project_path(),
                     );
                 } else {
-                    self.app.status = "Нет открытых CLI-сессий".to_owned();
+                    self.app.status =
+                        tr!("Нет открытых CLI-сессий", "No open CLI sessions").to_owned();
                 }
             } else if self.app.focused_panel == FocusPanel::OpenSessions
                 && !self.app.input_active()
@@ -1586,7 +1705,11 @@ impl Runtime {
                     self.app.focus_projects();
                     let _ = self.app.handle_key(KeyCode::Char('r'));
                 } else {
-                    self.app.status = "Выберите открытый чат для переименования".to_owned();
+                    self.app.status = tr!(
+                        "Выберите открытый чат для переименования",
+                        "Select an open chat to rename"
+                    )
+                    .to_owned();
                 }
             } else if self.app.focused_panel == FocusPanel::OpenSessions
                 && key.code == KeyCode::Enter
@@ -1604,15 +1727,22 @@ impl Runtime {
                 if self.processes.active_id().is_some() {
                     self.app.focused_panel = FocusPanel::Dialogue;
                 } else {
-                    self.app.status = "Сначала откройте чат клавишей Enter".to_owned();
+                    self.app.status = tr!(
+                        "Сначала откройте чат клавишей Enter",
+                        "Open a chat with Enter first"
+                    )
+                    .to_owned();
                 }
             } else if self.app.focused_panel == FocusPanel::Dialogue {
                 if let Err(error) = self.processes.send_key(key) {
-                    self.app.status = format!("Ошибка ввода CLI: {error}");
+                    self.app.status = trf!("Ошибка ввода CLI: {error}", "CLI input error: {error}");
                 }
             } else if self.app.focused_panel == FocusPanel::Notes {
                 if let Err(error) = self.notes.send_key(key) {
-                    self.app.status = format!("Ошибка редактора заметки: {error}");
+                    self.app.status = trf!(
+                        "Ошибка редактора заметки: {error}",
+                        "Note editor error: {error}"
+                    );
                 }
             } else if let Some(action) = self.app.handle_key(key.code) {
                 start_cli_action(action, &mut self.processes, &mut self.app, view.chat_area)?;
@@ -1639,9 +1769,9 @@ impl Runtime {
         };
         if viewer.active_id().is_some() {
             let block = ratatui::widgets::Block::bordered()
-                        .title(if self.tools.active_id()==Some("file") { "Файл · :wq сохранить · :q закрыть" } else if self.tools.active_id().is_some() {
-                            "Проект · Alt+P скрыть · Пробел → 1 файлы · 2 Git · 3 diff · 4 тест · 5 shell · 6 worktree · 7 staged · 8 создать · :qa назад"
-                        } else { "2 · Вывод активного чата · :q / Alt+B вернуться" });
+                        .title(if self.tools.active_id()==Some("file") { tr!("Файл · :wq сохранить · :q закрыть", "File · :wq save · :q close") } else if self.tools.active_id().is_some() {
+                            tr!("Проект · Alt+P скрыть · Пробел → 1 файлы · 2 Git · 3 diff · 4 тест · 5 shell · 6 worktree · 7 staged · 8 создать · :qa назад", "Project · Alt+P hide · Space → 1 files · 2 Git · 3 diff · 4 test · 5 shell · 6 worktree · 7 staged · 8 create · :qa back")
+                        } else { tr!("2 · Вывод активного чата · :q / Alt+B вернуться", "2 · Active chat output · :q / Alt+B back") });
             frame.render_widget(
                 ratatui::widgets::Paragraph::new(viewer.active_lines()).block(block),
                 view.bounds,

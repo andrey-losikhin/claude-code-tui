@@ -1,0 +1,3 @@
+## Источники конфигурации стенда по стекам (preflight /z-testrun)
+
+Источники конфигурации зависят от стека (раздел "Стенд и безопасность" плана и `STACK`): `.env*` годится для PHP/Node/Python/Go/Ruby/Rust; для Java/Kotlin смотри `application*.properties|yml`, для .NET `appsettings*.json`, плюс `docker-compose*.yml` и переменные контейнера (`docker exec <c> env | cut -d= -f1`, только имена). Для yml/properties/json ищи `grep -nE "(url|host|jdbc|dsn|endpoint)"` и выводи только имя ключа и хост (`sed` как выше), не значение целиком. Если проверить безопасно не получается - спроси пользователя, не угадывай.

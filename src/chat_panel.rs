@@ -105,7 +105,11 @@ impl Panel {
             KeyCode::Char('x') | KeyCode::Delete if key.kind == KeyEventKind::Press => {
                 let Some(i) = current else { return false };
                 if tools.is_running(&self.id) {
-                    self.message = "Закройте проект через Alt+P и :qa".into();
+                    self.message = tr!(
+                        "Закройте проект через Alt+P и :qa",
+                        "Close the project with Alt+P and :qa"
+                    )
+                    .into();
                     return false;
                 }
                 let active = chats.active_id() == Some(&self.id);
@@ -117,7 +121,7 @@ impl Panel {
                     app.sync_live_sessions(&[]);
                     app.focus_projects();
                     app.selected_session = None;
-                    app.status = "Все чаты закрыты".into();
+                    app.status = tr!("Все чаты закрыты", "All chats are closed").into();
                     return true;
                 }
                 self.id = ids[if i == last { i - 1 } else { i + 1 }].clone();
@@ -180,7 +184,12 @@ impl Panel {
                     label.into(),
                 ]))
             });
-            let title = format!(" Чаты {}/{} ", selected.map_or(0, |i| i + 1), rows.len());
+            let title = trf!(
+                " Чаты {}/{} ",
+                " Chats {}/{} ",
+                selected.map_or(0, |i| i + 1),
+                rows.len()
+            );
             frame.render_stateful_widget(
                 List::new(items)
                     .highlight_style(theme.panel_selection(true))
@@ -209,14 +218,20 @@ impl Panel {
             );
         } else {
             frame.render_widget(
-                Paragraph::new("Чат завершён · ↑/↓ выбрать другой · Esc назад"),
+                Paragraph::new(tr!(
+                    "Чат завершён · ↑/↓ выбрать другой · Esc назад",
+                    "Chat ended · ↑/↓ pick another · Esc back"
+                )),
                 right,
             );
         }
         let hint = if self.pending_g {
-            "g… · ещё g / п в начало"
+            tr!("g… · ещё g / п в начало", "g… · g again for the top")
         } else if self.message.is_empty() {
-            "j/k ↓↑ · gg/G начало/конец · u/d ±10 · l перейти · x закрыть чат · h/q назад · Space ширина"
+            tr!(
+                "j/k ↓↑ · gg/G начало/конец · u/d ±10 · l перейти · x закрыть чат · h/q назад · Space ширина",
+                "j/k ↓↑ · gg/G first/last · u/d ±10 · l open · x close chat · h/q back · Space width"
+            )
         } else {
             &self.message
         };

@@ -161,7 +161,10 @@ impl InputWriter {
         let full = || {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Ввод не отправлен: превышен лимит очереди PTY",
+                tr!(
+                    "Ввод не отправлен: превышен лимит очереди PTY",
+                    "Input not sent: the PTY queue is full"
+                ),
             )
         };
         // Only the UI enqueues input. The writer can only reduce this count.
@@ -173,9 +176,10 @@ impl InputWriter {
             self.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
             match error {
                 TrySendError::Full(_) => full(),
-                TrySendError::Disconnected(_) => {
-                    io::Error::new(io::ErrorKind::BrokenPipe, "процесс закрыл ввод")
-                }
+                TrySendError::Disconnected(_) => io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    tr!("процесс закрыл ввод", "the process closed its input"),
+                ),
             }
         })
     }
@@ -426,8 +430,12 @@ impl PtyManager {
                 }
                 format!("pending-codex-{session_id}")
             } else {
-                let native = crate::codex::native(&session_id)
-                    .ok_or_else(|| io::Error::other("Codex ещё не записал ID"))?;
+                let native = crate::codex::native(&session_id).ok_or_else(|| {
+                    io::Error::other(tr!(
+                        "Codex ещё не записал ID",
+                        "Codex has not written its ID yet"
+                    ))
+                })?;
                 command.args(["resume", native]);
                 session_id
             };
@@ -482,7 +490,13 @@ impl PtyManager {
         );
         command.arg("--");
         command.arg(file);
-        self.spawn_session(id.to_owned(), "Заметка".to_owned(), cwd, command, size)?;
+        self.spawn_session(
+            id.to_owned(),
+            tr!("Заметка", "Note").to_owned(),
+            cwd,
+            command,
+            size,
+        )?;
         Ok(())
     }
 
@@ -528,7 +542,13 @@ impl PtyManager {
             command.arg("-c");
             command.arg("Explore .");
         }
-        self.spawn_session(id.into(), "Проект".into(), cwd, command, size)?;
+        self.spawn_session(
+            id.into(),
+            tr!("Проект", "Project").into(),
+            cwd,
+            command,
+            size,
+        )?;
         Ok(())
     }
 
@@ -566,7 +586,7 @@ impl PtyManager {
         command.arg(file);
         self.spawn_session(
             "output-viewer".to_owned(),
-            "Вывод чата".to_owned(),
+            tr!("Вывод чата", "Chat output").to_owned(),
             cwd,
             command,
             size,
@@ -978,11 +998,14 @@ impl PtyManager {
             if session.stopped.is_none() {
                 match session.child.try_wait() {
                     Ok(Some(status)) => {
-                        session.stopped = Some(format!("Завершён: {status}"));
+                        session.stopped = Some(trf!("Завершён: {status}", "Exited: {status}"));
                         completed = true;
                     }
                     Ok(None) => {}
-                    Err(error) => session.stopped = Some(format!("Ошибка процесса: {error}")),
+                    Err(error) => {
+                        session.stopped =
+                            Some(trf!("Ошибка процесса: {error}", "Process error: {error}"))
+                    }
                 }
             }
         }
@@ -1181,7 +1204,10 @@ impl PtyManager {
 
     pub fn session_lines(&self, id: Option<&str>) -> Vec<Line<'static>> {
         let Some(session) = id.and_then(|id| self.sessions.get(id)) else {
-            return vec![Line::from("Нет активной CLI-сессии")];
+            return vec![Line::from(tr!(
+                "Нет активной CLI-сессии",
+                "No active CLI session"
+            ))];
         };
         let selection = self
             .selection

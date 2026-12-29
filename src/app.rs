@@ -7,7 +7,9 @@ use crate::config::{self, UserConfig};
 use crate::new_chat::{DialogAction, NewChatDialog};
 use crate::sessions::{self, Session};
 
-const HISTORY_LOADING: &str = "История загружается…";
+fn history_loading_text() -> &'static str {
+    tr!("История загружается…", "Loading the history…")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarRow {
@@ -284,11 +286,26 @@ impl App {
         self.config.orange_accent = !self.config.orange_accent;
         if self.save_config() {
             self.status = if self.config.orange_accent {
-                "Акцент: оранжевый Claude / мятный Codex · Alt+Y"
+                tr!(
+                    "Акцент: оранжевый Claude / мятный Codex · Alt+Y",
+                    "Accent: orange for Claude / mint for Codex · Alt+Y"
+                )
             } else {
-                "Акцент: палитра терминала · Alt+Y"
+                tr!(
+                    "Акцент: палитра терминала · Alt+Y",
+                    "Accent: terminal palette · Alt+Y"
+                )
             }
             .into();
+        }
+    }
+
+    pub fn toggle_language(&mut self) {
+        let english = !crate::i18n::english();
+        crate::i18n::set_english(english);
+        self.config.language = Some(if english { "en" } else { "ru" }.to_owned());
+        if self.save_config() {
+            self.status = tr!("Язык интерфейса: русский", "Interface language: English").into();
         }
     }
 
@@ -314,14 +331,14 @@ impl App {
         self.status = format!(
             "{}: {}",
             if desktop {
-                "Desktop уведомления"
+                tr!("Desktop уведомления", "Desktop notifications")
             } else {
-                "Звук уведомлений"
+                tr!("Звук уведомлений", "Notification sound")
             },
             if *value {
-                "включены"
+                tr!("включены", "on")
             } else {
-                "выключены"
+                tr!("выключены", "off")
             }
         );
         self.save_config();
@@ -345,7 +362,7 @@ impl App {
         app.reload_sessions();
         if app.history.is_ok() {
             app.history_loading = true;
-            app.status = HISTORY_LOADING.to_owned();
+            app.status = history_loading_text().to_owned();
         }
         if config::usage_enabled() {
             app.activity.load_limits(config::limits_path());
@@ -466,7 +483,12 @@ impl App {
                     rebind_chat(&mut self.config, self.popup.as_mut(), old, new);
                 });
             }
-            let history = result.map_err(|error| format!("Не удалось прочитать историю: {error}"));
+            let history = result.map_err(|error| {
+                trf!(
+                    "Не удалось прочитать историю: {error}",
+                    "Could not read the history: {error}"
+                )
+            });
             changed |= history != self.history;
             self.history = history;
             self.refresh_codex_limits();
@@ -475,7 +497,7 @@ impl App {
                 return Some(true);
             }
             if changed {
-                let preserve_status = self.status != "0 чатов";
+                let preserve_status = self.status != tr!("0 чатов", "Chats: 0");
                 self.reload_with_open_sessions(&processes.open_sessions(), preserve_status, false);
             }
             return Some(changed);
@@ -485,7 +507,10 @@ impl App {
 
     fn finish_loading(&mut self, open: &[crate::pty::OpenSession]) {
         // A configuration warning may follow the loading text.
-        let warning = self.status.strip_prefix(HISTORY_LOADING).map(str::to_owned);
+        let warning = self
+            .status
+            .strip_prefix(history_loading_text())
+            .map(str::to_owned);
         // The first row was selected in an incomplete list, not by the user.
         if self.selected_row == Some(0) && self.selected_session.is_none() {
             self.selected_row = None;
@@ -572,20 +597,24 @@ impl App {
                     self.config.session_flows.clone(),
                 );
             } else {
-                self.history = Err("Переменная HOME не задана".to_owned());
+                self.history = Err(tr!("Переменная HOME не задана", "HOME is not set").to_owned());
             }
         }
         let (mut sessions, status) = match &self.history {
             Ok(result) => {
-                let mut status = format!("{} чатов", result.sessions.len());
+                let mut status = trf!("{} чатов", "Chats: {}", result.sessions.len());
                 if result.unreadable_files > 0 {
-                    status.push_str(&format!(" · пропущено файлов: {}", result.unreadable_files));
+                    status.push_str(&trf!(
+                        " · пропущено файлов: {}",
+                        " · files skipped: {}",
+                        result.unreadable_files
+                    ));
                 }
                 (result.sessions.clone(), status)
             }
             Err(error) => (Vec::new(), error.clone()),
         };
-        if preserve_status && status.starts_with("Не удалось") {
+        if preserve_status && status.starts_with(tr!("Не удалось", "Could not")) {
             self.status = status;
             return;
         }
@@ -761,7 +790,7 @@ impl App {
 
         match crate::commands::vim_arrow(key).unwrap_or(key) {
             KeyCode::Char(character) if Self::shortcut_character(character) == 'q' => {
-                self.status = "Выход: Alt+Q".into();
+                self.status = tr!("Выход: Alt+Q", "Exit: Alt+Q").into();
             }
             KeyCode::Char('?') => self.open_help(),
             KeyCode::Char('/') => self.searching = true,
@@ -789,7 +818,13 @@ impl App {
             KeyCode::Char(character) if Self::shortcut_character(character) == 'u' => {
                 match self.last_hidden.clone() {
                     Some(path) => self.show_project(path),
-                    None => self.status = "Скрытые проекты: Alt+K, «скрытые»".into(),
+                    None => {
+                        self.status = tr!(
+                            "Скрытые проекты: Alt+K, «скрытые»",
+                            "Hidden projects: Alt+K, \"hidden\""
+                        )
+                        .into()
+                    }
                 }
             }
             KeyCode::Char(character) if Self::shortcut_character(character) == 'm' => {
@@ -1212,7 +1247,8 @@ impl App {
             None => self.selected_session,
         };
         let Some(index) = selected_index else {
-            self.status = "Выберите чат для переименования".to_owned();
+            self.status =
+                tr!("Выберите чат для переименования", "Select a chat to rename").to_owned();
             return;
         };
         let Some(session) = self.sessions.get(index) else {
@@ -1250,7 +1286,11 @@ impl App {
         let title = self.input_buffer.trim().to_owned();
         if title.is_empty() {
             self.rename_session_id = Some(id);
-            self.status = "Название чата не может быть пустым".to_owned();
+            self.status = tr!(
+                "Название чата не может быть пустым",
+                "A chat name cannot be empty"
+            )
+            .to_owned();
             return;
         }
         self.config.renamed_sessions.insert(id, title);
@@ -1296,7 +1336,7 @@ impl App {
             .and_then(|index| self.sessions.get(index))
             .map(|session| session.id.clone())
         else {
-            self.status = "Выберите чат для закрепления".to_owned();
+            self.status = tr!("Выберите чат для закрепления", "Select a chat to pin").to_owned();
             return;
         };
         if !self.config.pinned_sessions.remove(&id) {
@@ -1332,7 +1372,11 @@ impl App {
             self.selected_session = None;
         }
         self.refresh_rows();
-        self.status = format!("Проект скрыт: {} · U/Г вернуть", path.display());
+        self.status = trf!(
+            "Проект скрыт: {} · U/Г вернуть",
+            "Project hidden: {} · U to restore",
+            path.display()
+        );
         self.last_hidden = Some(path);
     }
 
@@ -1358,7 +1402,11 @@ impl App {
             .iter()
             .position(|row| matches!(row, SidebarRow::Project(row_path) if *row_path == path))
             .or(self.selected_row);
-        self.status = format!("Проект возвращён: {}", path.display());
+        self.status = trf!(
+            "Проект возвращён: {}",
+            "Project restored: {}",
+            path.display()
+        );
     }
 
     pub fn title_for_id(&self, id: &str) -> Option<&str> {
@@ -1398,7 +1446,11 @@ impl App {
 
     fn save_config(&mut self) -> bool {
         if !self.config_writable {
-            self.status = "Настройки не сохранены: конфиг повреждён или недоступен".to_owned();
+            self.status = tr!(
+                "Настройки не сохранены: конфиг повреждён или недоступен",
+                "Settings not saved: the config is damaged or unavailable"
+            )
+            .to_owned();
             return false;
         }
         match config::save(&self.saved_config, &self.config) {
@@ -1416,7 +1468,10 @@ impl App {
                 true
             }
             Err(error) => {
-                self.status = format!("Не удалось сохранить настройки: {error}");
+                self.status = trf!(
+                    "Не удалось сохранить настройки: {error}",
+                    "Could not save the settings: {error}"
+                );
                 false
             }
         }

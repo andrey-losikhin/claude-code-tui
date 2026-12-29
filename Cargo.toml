@@ -1,13 +1,13 @@
 [package]
-name = "claude-code-tui"
+name = "vertuhai"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Terminal session manager for Claude Code CLI"
+description = "Terminal watchtower for Claude Code and Codex CLI chats"
 license = "Apache-2.0"
 authors = ["Andrey Losikhin"]
-repository = "https://github.com/andrey-losikhin/claude-code-tui"
-homepage = "https://github.com/andrey-losikhin/claude-code-tui"
+repository = "https://github.com/andrey-losikhin/vertuhai"
+homepage = "https://github.com/andrey-losikhin/vertuhai"
 readme = "README.md"
 keywords = ["claude", "tui", "terminal", "sessions", "neovim"]
 categories = ["command-line-utilities", "development-tools"]

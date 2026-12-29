@@ -18,6 +18,12 @@ RUN_PTY_TESTS=0 ./scripts/check.sh
 cargo build --release --locked
 ```
 
+`tests/test_flow_install.py` installs `flow/` into a temporary HOME and scans it for
+private data. PTY tests run with `CCT_LANG=ru` unless they ask for English.
+
+README screenshots use synthetic data only. After a visible change, build the debug
+binary and run `python3 scripts/screenshots.py` (needs tmux, Pillow and a Nerd Font Mono).
+
 ## Integration tests
 
 `tests/support.py` forks the actual TUI with a 40x150 PTY and disposable HOME/XDG.

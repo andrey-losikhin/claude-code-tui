@@ -15,7 +15,12 @@ const STATE: &str = "flow-state.md";
 /// Linux allows 128 KiB for one argument, and the prompt is passed as one.
 pub const MESSAGE_LIMIT: usize = 100 * 1024;
 const MESSAGE: &str = "\n\nСообщение пользователя:\n";
-const TWO_STATES_REFUSAL: &str = "Автоперенос снят: два состояния задачи · Alt+Space D/X";
+fn two_states_refusal() -> &'static str {
+    tr!(
+        "Автоперенос снят: два состояния задачи · Alt+Space D/X",
+        "Auto handoff off: two task states · Alt+Space D/X"
+    )
+}
 
 /// Which of the two state files of a task a new chat continues from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,7 +136,7 @@ impl Arm {
 
 pub fn toggle(app: &mut App, active: Option<&str>) {
     if app.armed.take().is_some() {
-        app.status = "Автоперенос отменён".into();
+        app.status = tr!("Автоперенос отменён", "Auto handoff cancelled").into();
         return;
     }
     let Some(s) = app
@@ -139,11 +144,11 @@ pub fn toggle(app: &mut App, active: Option<&str>) {
         .iter()
         .find(|s| Some(s.id.as_str()) == active && s.flow.is_some())
     else {
-        app.status = "Нет активного z-flow".into();
+        app.status = tr!("Нет активного z-flow", "No active z-flow").into();
         return;
     };
     let Some(meta) = s.history_path.as_ref().and_then(|p| p.metadata().ok()) else {
-        app.status = "История ещё недоступна".into();
+        app.status = tr!("История ещё недоступна", "The history is not available yet").into();
         return;
     };
     app.armed = Some(Arm {
@@ -154,7 +159,11 @@ pub fn toggle(app: &mut App, active: Option<&str>) {
         since: SystemTime::now(),
         stopped: false,
     });
-    app.status = "Одноразовый перенос включён · Alt+Space A отмена".into();
+    app.status = tr!(
+        "Одноразовый перенос включён · Alt+Space A отмена",
+        "One-time handoff is on · Alt+Space A to cancel"
+    )
+    .into();
 }
 
 /// Whether the chat should continue in Codex: the other agent is picked only when the
@@ -245,7 +254,7 @@ fn transfer(
     let complete = match (saved(StateSource::Legacy), saved(StateSource::Modern)) {
         // Nobody is there to choose a file, so a handoff that is otherwise due is refused.
         (Ok(legacy), Ok(modern)) => {
-            return (legacy || modern).then_some(Err(TWO_STATES_REFUSAL));
+            return (legacy || modern).then_some(Err(two_states_refusal()));
         }
         (Ok(legacy), Err(e)) if e.kind() == io::ErrorKind::NotFound => legacy,
         (Err(e), Ok(modern)) if e.kind() == io::ErrorKind::NotFound => modern,
@@ -295,17 +304,17 @@ pub fn footer(app: &App, active: Option<&str>) -> String {
     let c = s.context;
     let hint = if c.tokens >= thresholds(s).1 {
         if c.handoff {
-            "перенос предложен"
+            tr!("перенос предложен", "handoff offered")
         } else {
-            "сохраните состояние"
+            tr!("сохраните состояние", "save the state")
         }
     } else if c.tokens >= thresholds(s).0 {
-        "близок перенос"
+        tr!("близок перенос", "handoff is near")
     } else {
         ""
     };
     let armed = if app.armed.is_some() {
-        "авто вкл · "
+        tr!("авто вкл · ", "auto on · ")
     } else {
         ""
     };
@@ -315,9 +324,12 @@ pub fn footer(app: &App, active: Option<&str>) -> String {
     let to_codex = target_agent(current, spent, used[usize::from(!current)]);
     let limit = spent
         .filter(|used| *used >= LIMIT_5H)
-        .map_or_else(String::new, |used| format!("лимит 5ч {used}% · "));
-    format!(
+        .map_or_else(String::new, |used| {
+            trf!("лимит 5ч {used}% · ", "5h limit {used}% · ")
+        });
+    trf!(
         "{}{armed}{}k {hint} · {limit}Alt+Space {} продолжить · ",
+        "{}{armed}{}k {hint} · {limit}Alt+Space {} to continue · ",
         review_hint(app, s),
         c.tokens / 1000,
         if to_codex { "X" } else { "D" }
@@ -391,12 +403,16 @@ pub fn bind_panel(app: &App, id: &str) -> Popup {
         .collect();
     if app.flow_binding(id).is_some() {
         entries.push(Entry {
-            label: "Отвязать".into(),
+            label: tr!("Отвязать", "Unlink").into(),
             target: Target::Bind(id.to_owned(), None),
         });
     }
     let mut popup = Popup::new(Kind::Flows, entries);
-    popup.hint = format!("Привязать чат: {}", app.display_title_for_id(id));
+    popup.hint = trf!(
+        "Привязать чат: {}",
+        "Link chat: {}",
+        app.display_title_for_id(id)
+    );
     popup
 }
 
@@ -419,7 +435,9 @@ pub fn artifact(project: &Path, slug: &str, name: &str) -> io::Result<(String, S
     Ok((text, modified))
 }
 
-const BOTH_STATES: &str = "два состояния";
+fn both_states() -> &'static str {
+    tr!("два состояния", "two states")
+}
 
 enum StateText {
     Missing,
@@ -463,10 +481,10 @@ fn printable(text: &str) -> String {
 
 fn stage(path: &Path, slug: &str) -> String {
     match state_text(path, slug) {
-        StateText::Missing => "нет состояния".into(),
-        StateText::Both => BOTH_STATES.into(),
+        StateText::Missing => tr!("нет состояния", "no state").into(),
+        StateText::Both => both_states().into(),
         StateText::One(text) => stage_line(&text).map_or_else(
-            || "см. состояние".into(),
+            || tr!("см. состояние", "see the state").into(),
             |line| printable(&line).chars().take(70).collect(),
         ),
     }
@@ -476,7 +494,7 @@ fn stage(path: &Path, slug: &str) -> String {
 pub fn stage_label(project: &Path, slug: &str) -> Option<String> {
     let text = match state_text(project, slug) {
         StateText::Missing => return None,
-        StateText::Both => return Some(BOTH_STATES.into()),
+        StateText::Both => return Some(both_states().into()),
         StateText::One(text) => text,
     };
     let line = printable(&stage_line(&text)?);
@@ -512,13 +530,20 @@ pub fn panel(app: &App) -> Popup {
         })
         .collect();
     let mut popup = Popup::new(Kind::Flows, entries);
-    popup.hint = "Enter история и файлы · Alt+Space D продолжить".into();
+    popup.hint = tr!(
+        "Enter история и файлы · Alt+Space D продолжить",
+        "Enter history and files · Alt+Space D continue"
+    )
+    .into();
     popup
 }
 
 pub fn detail(app: &App, path: PathBuf, slug: String) -> Popup {
     let mut entries = vec![Entry {
-        label: format!("Продолжить /z-flow {slug} в новом чате"),
+        label: trf!(
+            "Продолжить /z-flow {slug} в новом чате",
+            "Continue /z-flow {slug} in a new chat"
+        ),
         target: Target::Launch(path.clone(), slug.clone()),
     }];
     let modern = format!("zc-{slug}");
@@ -845,8 +870,8 @@ fn stage_label_drops_number_and_status() {
     assert_eq!(stage_label(&root, "demo"), Some("я".repeat(70)));
     std::fs::create_dir_all(&modern).unwrap();
     std::fs::write(modern.join("state.md"), "Stage: 5 Приёмка").unwrap();
-    assert_eq!(stage_label(&root, "demo").as_deref(), Some(BOTH_STATES));
-    assert_eq!(stage(&root, "demo"), BOTH_STATES);
+    assert_eq!(stage_label(&root, "demo").as_deref(), Some(both_states()));
+    assert_eq!(stage(&root, "demo"), both_states());
     std::fs::remove_file(legacy.join(STATE)).unwrap();
     assert_eq!(stage_label(&root, "demo").as_deref(), Some("Приёмка"));
     std::fs::remove_dir_all(root).unwrap();
@@ -970,8 +995,9 @@ pub fn prompt(
         )
     {
         let (dir, name) = chosen.file(slug);
-        return Err(io::Error::other(format!(
-            "Файл состояния недоступен: .docs/tasks/{dir}/{name}"
+        return Err(io::Error::other(trf!(
+            "Файл состояния недоступен: .docs/tasks/{dir}/{name}",
+            "The state file is not available: .docs/tasks/{dir}/{name}"
         )));
     }
     let (legacy, modern) = (legacy?, modern?);
@@ -991,7 +1017,10 @@ pub fn prompt(
     };
     match (legacy.is_some(), modern.is_some(), codex) {
         (true, true, _) => source.map(explicit).ok_or_else(|| {
-            io::Error::other("Два состояния задачи с одним именем. Уточните источник вручную.")
+            io::Error::other(tr!(
+                "Два состояния задачи с одним именем. Уточните источник вручную.",
+                "The task has two state files. Choose the source by hand."
+            ))
         }),
         (true, false, true) => Ok(explicit(StateSource::Legacy)),
         (false, true, false) => Ok(explicit(StateSource::Modern)),
@@ -1068,7 +1097,10 @@ fn reviewer_busy(app: &App, project: &Path, slug: &str) -> bool {
 /// What Alt+Space R does for the selected task: starts a review in Codex or hands
 /// the finished one back to Claude.
 pub fn next_review(app: &App, active: Option<&str>) -> Result<(PathBuf, String, Review), String> {
-    let (project, slug) = selected(app, active).ok_or("Выберите задачу z-flow · Alt+Space S")?;
+    let (project, slug) = selected(app, active).ok_or(tr!(
+        "Выберите задачу z-flow · Alt+Space S",
+        "Select a z-flow task · Alt+Space S"
+    ))?;
     let started = app.reviews.get(&(project.clone(), slug.clone())).copied();
     let on_task = app.focused_panel == FocusPanel::Projects
         && matches!(
@@ -1078,7 +1110,11 @@ pub fn next_review(app: &App, active: Option<&str>) -> Result<(PathBuf, String, 
     let from_codex =
         !on_task && chat_to_bind(app, active).is_some_and(|id| crate::codex::is_codex(&id));
     if (started.is_some() || from_codex) && reviewer_busy(app, &project, &slug) {
-        return Err("Codex ещё работает над ревью".into());
+        return Err(tr!(
+            "Codex ещё работает над ревью",
+            "Codex is still working on the review"
+        )
+        .into());
     }
     let last = last_round(&project, &slug);
     let round = started.unwrap_or(last);
@@ -1086,14 +1122,16 @@ pub fn next_review(app: &App, active: Option<&str>) -> Result<(PathBuf, String, 
         return Ok((project, slug, Review::Return { round }));
     }
     if from_codex {
-        return Err(format!(
+        return Err(trf!(
             "Нет готового ревью: .docs/tasks/{slug}/{}",
+            "No finished review: .docs/tasks/{slug}/{}",
             review_file(round.max(1))
         ));
     }
     if artifact(&project, &slug, HANDOFF).is_err() {
-        return Err(format!(
-            "Нет пакета .docs/tasks/{slug}/{HANDOFF} · попросите Claude собрать его для внешнего ревью"
+        return Err(trf!(
+            "Нет пакета .docs/tasks/{slug}/{HANDOFF} · попросите Claude собрать его для внешнего ревью",
+            "No package .docs/tasks/{slug}/{HANDOFF} · ask Claude to prepare it for an external review"
         ));
     }
     let review = Review::Start {
@@ -1143,12 +1181,16 @@ pub fn confirm_review(project: &Path, slug: &str, review: Review, message: &str)
     let mut popup = Popup::new(
         Kind::Flows,
         vec![Entry {
-            label: format!("Запустить круг {round} внешнего ревью"),
+            label: trf!(
+                "Запустить круг {round} внешнего ревью",
+                "Start round {round} of the external review"
+            ),
             target,
         }],
     );
-    popup.hint = format!(
+    popup.hint = trf!(
         "Кругов уже {} из {REVIEW_ROUNDS} · Enter запустить",
+        "Rounds done: {} of {REVIEW_ROUNDS} · Enter to start",
         round - 1
     );
     Some(popup)
@@ -1164,7 +1206,10 @@ fn review_hint(app: &App, s: &Session) -> &'static str {
             })
     });
     if ready {
-        "ревью готово · Alt+Space R · "
+        tr!(
+            "ревью готово · Alt+Space R · ",
+            "review ready · Alt+Space R · "
+        )
     } else {
         ""
     }
@@ -1228,7 +1273,7 @@ pub fn choose_state(project: &Path, slug: &str, codex: bool, message: &str) -> O
             StateSource::Modern => format!("{dir}/{name}"),
         };
         Some(Entry {
-            label: format!("{file} · изменён {changed}"),
+            label: trf!("{file} · изменён {changed}", "{file} · changed {changed}"),
             target: Target::State(
                 project.to_owned(),
                 slug.to_owned(),
@@ -1240,7 +1285,11 @@ pub fn choose_state(project: &Path, slug: &str, codex: bool, message: &str) -> O
     };
     let entries = vec![entry(StateSource::Legacy)?, entry(StateSource::Modern)?];
     let mut popup = Popup::new(Kind::Flows, entries);
-    popup.hint = "Два состояния задачи · Enter выбрать · Esc отмена".into();
+    popup.hint = tr!(
+        "Два состояния задачи · Enter выбрать · Esc отмена",
+        "Two task states · Enter choose · Esc cancel"
+    )
+    .into();
     Some(popup)
 }
 
