@@ -82,7 +82,7 @@ launcher, desktop = sys.argv[1:]
 quoted = '"' + ''.join('\\' + c if c in '\\"`$' else c for c in launcher) + '"'
 quoted = quoted.replace('\\', '\\\\').replace('%', '%%').replace('\n', '\\n').replace('\r', '\\r')
 Path(desktop).write_text('[Desktop Entry]\n'
-    'Type=Application\nName=Claude Code TUI\n'
+    'Type=Application\nName=VertuhAI\n'
     'Comment=Claude Code chats and Markdown notes\n'
     'Comment[ru]=Чаты Claude Code и Markdown-заметки\n'
     f'Exec={quoted}\nIcon=claude-code-tui\n'
@@ -96,4 +96,4 @@ fi
 if command -v update-desktop-database >/dev/null; then
     update-desktop-database "$applications_dir"
 fi
-printf 'Установлено: Claude Code TUI\nЯрлык: %s\n' "$applications_dir/claude-code-tui.desktop"
+printf 'Установлено: VertuhAI\nЯрлык: %s\n' "$applications_dir/claude-code-tui.desktop"

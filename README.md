@@ -75,7 +75,7 @@ without network access, set `CARGO_NET_OFFLINE=true`.
 ./install.sh --no-build              # install an existing release build
 ```
 
-The installer writes a binary/launcher to `~/.local/bin` and a **Claude Code TUI**
+The installer writes a binary/launcher to `~/.local/bin` and a **VertuhAI**
 desktop entry to `${XDG_DATA_HOME:-~/.local/share}/applications`. Opening that
 entry runs the installed binary without Cargo. Re-run the installer after
 updating sources; close and reopen existing TUI windows to use the new build.
@@ -304,7 +304,7 @@ on disk. Saved workspaces retain the TUI layout, not Neovim tabs or shell jobs.
 
 | Symptom | What to check |
 | --- | --- |
-| Installed window still uses old controls | Re-run `./install.sh`, close the old TUI and reopen **Claude Code TUI**. |
+| Installed window still uses old controls | Re-run `./install.sh`, close the old TUI and reopen **VertuhAI**. |
 | Alt+1…4, Alt+6 or an Alt+letter key triggers a terminal action | Use the desktop launcher or `./run.sh --terminal ghostty` / `kitty`; these supply window-specific overrides. Direct launches inherit terminal bindings. Check window-manager shortcuts too. |
 | Chat status remains unknown | Status needs Claude command hooks; managed policy, disabled hooks or CLI compatibility can prevent events. The TUI does not override that policy. |
 | A search result is missing | Search reads saved text/Markdown, excludes tools/subagents and unsaved buffers, and reports skipped files and bounds in the popup. |

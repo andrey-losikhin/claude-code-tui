@@ -4,6 +4,8 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- The desktop launcher is now named VertuhAI. Searching the menu for Claude still finds it.
+
 - Group open chats by project and task when several projects are open, with a count of chats waiting for you (Alt+W goes to the next one).
 
 - Use h/j/k/l instead of arrows in lists, Alt+Shift+H/J/K/L between panels and Ctrl+J/K where letters type text.
