@@ -9,6 +9,7 @@ use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap}
 use crate::app::{App, FocusPanel, SidebarRow};
 use crate::new_chat::{NewChatDialog, display_path};
 use crate::notes::NotesManager;
+use crate::open_chats::Row;
 use crate::pty::OpenSession;
 use crate::theme::Theme;
 
@@ -298,10 +299,18 @@ pub fn render(
         .constraints([Constraint::Min(3), Constraint::Length(1)])
         .split(frame.area());
     let columns = columns(frame.area(), &app.layout());
+    let open_rows = crate::open_chats::rows(app, open_sessions);
+    let grouped = matches!(open_rows.first(), Some(Row::Project { .. }));
+    // Headings need room, but projects keep at least two thirds of the column.
+    let open_height = if grouped {
+        (open_rows.len() as u16 + 2).clamp(6, (columns[0].height / 3).max(6))
+    } else {
+        6
+    };
     let mut left_areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints(if app.layout().projects_percent == 0 {
-            [Constraint::Min(3), Constraint::Length(6)]
+            [Constraint::Min(3), Constraint::Length(open_height)]
         } else {
             [
                 Constraint::Percentage(app.layout().projects_percent.clamp(20, 85)),
@@ -472,9 +481,14 @@ pub fn render(
             theme.history_icon(),
         )))]
     } else {
-        open_sessions
+        open_rows
             .iter()
-            .map(|session| {
+            .map(|row| {
+                let (index, under_task) = match row {
+                    Row::Project { .. } | Row::Task(_) => return heading_item(row, theme),
+                    Row::Chat(index, under_task) => (*index, *under_task),
+                };
+                let session = &open_sessions[index];
                 let (icon, style) = if app.activity.unread.contains(&session.id) {
                     ("◆", theme.project_icon())
                 } else if session.active {
@@ -484,7 +498,9 @@ pub fn render(
                 } else {
                     ("×", theme.stopped_icon())
                 };
-                let label = if session.active {
+                let label = if grouped {
+                    chat_name(session).to_owned()
+                } else if session.active {
                     active_tab(session)
                 } else {
                     format!(
@@ -494,6 +510,11 @@ pub fn render(
                     )
                 };
                 ListItem::new(Line::from(vec![
+                    Span::raw(match (grouped, under_task) {
+                        (false, _) => "",
+                        (true, false) => "  ",
+                        (true, true) => "    ",
+                    }),
                     Span::styled(format!("{icon} "), style),
                     agent_icon(crate::codex::is_codex(&session.id)),
                     Span::raw(" "),
@@ -527,14 +548,23 @@ pub fn render(
             })
             .collect()
     };
-    let mut open_state =
-        ListState::default().with_selected(open_sessions.iter().position(|session| session.active));
+    let mut open_state = ListState::default().with_selected(
+        open_rows
+            .iter()
+            .position(|row| matches!(row, Row::Chat(index, _) if open_sessions[*index].active)),
+    );
+    let waiting = open_sessions
+        .iter()
+        .filter(|session| crate::open_chats::waiting(app, session))
+        .count();
+    let open_title = if waiting > 0 {
+        format!("3 · Открытые чаты · ждут {waiting}: Alt+W")
+    } else {
+        "3 · Открытые чаты · ↑/↓ выбрать".to_owned()
+    };
     let open_list = List::new(open_items)
         .highlight_style(theme.panel_selection(app.focused_panel == FocusPanel::OpenSessions))
-        .block(
-            panel_block(theme, app.focused_panel == FocusPanel::OpenSessions)
-                .title("3 · Открытые чаты · ↑/↓ выбрать"),
-        );
+        .block(panel_block(theme, app.focused_panel == FocusPanel::OpenSessions).title(open_title));
     frame.render_stateful_widget(open_list, left_areas[1], &mut open_state);
 
     let monitor_width = frame.area().right().saturating_sub(chat_area.right());
@@ -1025,14 +1055,49 @@ fn centered_rect(width_percent: u16, height_percent: u16, area: Rect) -> Rect {
         .split(vertical[1])[1]
 }
 
-fn active_tab(session: &OpenSession) -> String {
-    let project = project_name(&session.project_path);
-    let title = if session.title == format!("Новый чат · {project}") {
+/// The title without the project, which a new chat repeats in its own title.
+pub(crate) fn chat_name(session: &OpenSession) -> &str {
+    if session.title == format!("Новый чат · {}", project_name(&session.project_path)) {
         "Новый чат"
     } else {
         &session.title
-    };
-    format!("[{project}] {title}")
+    }
+}
+
+fn active_tab(session: &OpenSession) -> String {
+    format!(
+        "[{}] {}",
+        project_name(&session.project_path),
+        chat_name(session)
+    )
+}
+
+/// A project or task heading in the lists of open chats.
+pub(crate) fn heading_item(row: &Row, theme: Theme) -> ListItem<'static> {
+    ListItem::new(match row {
+        Row::Project {
+            name,
+            chats,
+            waiting,
+        } => {
+            let mut spans = vec![Span::styled(
+                format!("{name} · {chats}"),
+                theme.project_heading(),
+            )];
+            if *waiting > 0 {
+                spans.push(Span::styled(
+                    format!(" · ждут {waiting}"),
+                    theme.project_icon(),
+                ));
+            }
+            Line::from(spans)
+        }
+        Row::Task(slug) => Line::from(Span::styled(
+            format!("  {}", slug.as_deref().unwrap_or("без задачи")),
+            theme.project_icon(),
+        )),
+        Row::Chat(..) => Line::default(),
+    })
 }
 
 pub(crate) fn project_name(path: &Path) -> String {

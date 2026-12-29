@@ -9,6 +9,7 @@ mod flow;
 mod help;
 mod new_chat;
 mod notes;
+mod open_chats;
 mod project;
 mod pty;
 mod runtime;
@@ -418,11 +419,7 @@ fn next_waiting(
     sessions.rotate_left(start);
     sessions
         .into_iter()
-        .find(|s| {
-            !s.active
-                && (app.activity.unread.contains(&s.id)
-                    || app.activity.states.get(&s.id) == Some(&events::Status::Permission))
-        })
+        .find(|s| open_chats::waiting(app, s))
         .map(|s| (s.id, s.project_path))
 }
 
@@ -578,7 +575,9 @@ fn handle_mouse(
         if click {
             app.focused_panel = FocusPanel::OpenSessions;
             if let Some(row) = list_row(mouse, layout.sessions, layout.session_offset)
-                && let Some(session) = processes.open_sessions().get(row)
+                && let open = processes.open_sessions()
+                && let Some(open_chats::Row::Chat(index, _)) = open_chats::rows(app, &open).get(row)
+                && let Some(session) = open.get(*index)
             {
                 processes.select_active(Some(&session.id));
                 app.select_session_id(processes.active_id(), processes.active_project_path());

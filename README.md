@@ -92,7 +92,7 @@ existing terminal/window-manager bindings can still intercept them.
 | Key | Action |
 | --- | --- |
 | `Alt+1 / 2 / 3 / 4` | Projects / dialogue / open sessions / note (creates or shows it) |
-| `Alt+←/→/↑/↓` | Move between panels according to their position |
+| `Alt+←/→/↑/↓` or `Alt+Shift+H/J/K/L` | Move between panels according to their position |
 | `Alt+6` | New Codex chat in a directory you choose |
 | `Alt+Space → N` | Choose an agent (D for Claude, X for Codex, or Tab and Enter), then a directory |
 | `Alt+N` / `Alt+Т` | New chat: select a project directory |
@@ -122,6 +122,8 @@ existing terminal/window-manager bindings can still intercept them.
 | `↑/↓`, `←/→`, `Enter` | Select chats, collapse/expand projects, open a chat |
 | `/` or `f`, `r`, `p`, `m` | Search, rename, pin, set a model override for the selected chat’s agent (Claude by default) |
 | `o`, `x`, `u` | Resume the selected chat, hide the project from the list, bring back the project just hidden (any hidden project: Alt+K, “скрытые”) |
+| `h/j/k/l` (`р/о/л/д`) | Same as ←/↓/↑/→ in Projects, open sessions, the new chat window and the search preview |
+| `Ctrl+J / Ctrl+K` | Down / up where letters type text: popups, search and help. In search results and preview, `Ctrl+H / Ctrl+L` are ←/→ |
 | `r` in open sessions | Rename the selected running chat |
 | `?` in the sidebar | Show help |
 
@@ -131,6 +133,11 @@ recent order. Select “Показать ещё” with Enter or click it to rev
 Sidebar search shows all matching chats, regardless of this limit. Alt+Z/Я
 collapses every project and resets the expanded batches. The sidebar itself
 continues to scroll with arrows or the mouse wheel.
+
+When chats of several projects are open, the open sessions panel groups them by project,
+then by z-flow task; chats without a task go last under “без задачи”. A project heading
+shows how many chats are open and how many wait for you (“ждут 1”); Alt+W/Ц goes to the
+next one. Alt+PageUp/PageDown and the live previews follow the same order.
 
 Popups use typing to filter, `↑/↓` to select, `Enter` or a mouse click to open,
 `Esc` to cancel. Global keys remain available inside them. Drag the vertical

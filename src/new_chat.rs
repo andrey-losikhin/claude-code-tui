@@ -121,6 +121,8 @@ impl NewChatDialog {
     }
 
     pub fn handle_key(&mut self, key: KeyCode) -> DialogAction {
+        // Nothing is typed in this window, so letters are free for navigation.
+        let key = crate::commands::vim_arrow(key).unwrap_or(key);
         if self.choose_agent {
             match key {
                 KeyCode::Esc => return DialogAction::Cancel,

@@ -4,6 +4,10 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Group open chats by project and task when several projects are open, with a count of chats waiting for you (Alt+W goes to the next one).
+
+- Use h/j/k/l instead of arrows in lists, Alt+Shift+H/J/K/L between panels and Ctrl+J/K where letters type text.
+
 - Fixed new Codex 0.180 chats not joining their task: status, limits and handing a review back to Claude work again.
 
 - Alt+Space, then R in a chat without a task offers to pick one.

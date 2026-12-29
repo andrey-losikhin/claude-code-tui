@@ -6,8 +6,8 @@ use crate::{
     start_cli_action,
 };
 use crate::{
-    app, chat_panel, chat_search, codex, commands, events, flow, notes, pty, saved_workspaces,
-    search, theme, ui, workspace,
+    app, chat_panel, chat_search, codex, commands, events, flow, notes, open_chats, pty,
+    saved_workspaces, search, theme, ui, workspace,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -247,7 +247,7 @@ impl Runtime {
     }
 
     /// The open-chats panel, project tools and keys that nobody else may see.
-    fn panel_input(&mut self, input: Event, view: View) -> io::Result<Option<Event>> {
+    fn panel_input(&mut self, mut input: Event, view: View) -> io::Result<Option<Event>> {
         if let Some(panel) = &mut self.chat_panel {
             if let Event::Key(key) = input
                 && panel.key(key, &mut self.processes, &self.tools, &mut self.app)
@@ -279,6 +279,10 @@ impl Runtime {
                 forward_viewer(input, &mut self.tools, view.bounds, &mut self.app);
             }
             return Ok(None);
+        }
+        // After the project tools: Neovim there keeps its own Alt+Shift keys.
+        if let Event::Key(key) = &mut input {
+            *key = commands::panel_arrow(*key);
         }
         // Desktop layout switching can also arrive through enhanced keyboard input.
         if matches!(&input, Event::Key(key) if key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::SUPER)
@@ -603,12 +607,14 @@ impl Runtime {
                         .is_some_and(|popup| popup.search.is_some())
                         && key.modifiers.contains(KeyModifiers::CONTROL)
                     {
-                        None
+                        self.app.popup.as_mut().and_then(|popup| {
+                            (key.modifiers == KeyModifiers::CONTROL)
+                                .then(|| chat_search::control_key(popup, key.code))?
+                        })
                     } else {
-                        self.app
-                            .popup
-                            .as_mut()
-                            .and_then(|popup| popup.key(key.code))
+                        self.app.popup.as_mut().and_then(|popup| {
+                            popup.key(commands::text_arrow(key).unwrap_or(key.code))
+                        })
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -1546,7 +1552,9 @@ impl Runtime {
                     start_cli_action(action, &mut self.processes, &mut self.app, view.chat_area)?;
                 }
             } else if self.app.help_visible {
-                if !key
+                if let Some(arrow) = commands::text_arrow(&key) {
+                    let _ = self.app.handle_key(arrow);
+                } else if !key
                     .modifiers
                     .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
                 {
@@ -1554,9 +1562,10 @@ impl Runtime {
                 }
             } else if self.app.focused_panel == FocusPanel::OpenSessions
                 && !self.app.input_active()
-                && matches!(key.code, KeyCode::Up | KeyCode::Down)
+                && let arrow = commands::vim_arrow(key.code).unwrap_or(key.code)
+                && matches!(arrow, KeyCode::Up | KeyCode::Down)
             {
-                if self.processes.cycle(key.code == KeyCode::Up) {
+                if self.processes.cycle(arrow == KeyCode::Up) {
                     self.app.select_session_id(
                         self.processes.active_id(),
                         self.processes.active_project_path(),
@@ -1621,6 +1630,8 @@ impl Runtime {
     }
 
     pub fn draw(&mut self, frame: &mut ratatui::Frame, theme: theme::Theme, view: View) {
+        let order = open_chats::order(&self.app, &self.processes.open_sessions());
+        self.processes.arrange(order);
         let viewer = if self.tools.active_id().is_some() {
             &self.tools
         } else {

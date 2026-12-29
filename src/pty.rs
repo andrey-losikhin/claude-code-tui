@@ -843,6 +843,12 @@ impl PtyManager {
             .unwrap_or(SetCursorStyle::DefaultUserShape)
     }
 
+    /// Puts the open chats in the given order of the same IDs.
+    pub fn arrange(&mut self, order: Vec<String>) {
+        debug_assert_eq!(order.len(), self.order.len());
+        self.order = order;
+    }
+
     pub fn cycle(&mut self, reverse: bool) -> bool {
         if self.order.is_empty() {
             return false;

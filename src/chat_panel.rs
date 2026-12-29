@@ -1,5 +1,6 @@
 use crate::{
     app::{App, FocusPanel},
+    open_chats::Row,
     pty::PtyManager,
     theme::Theme,
 };
@@ -145,8 +146,27 @@ impl Panel {
             Layout::horizontal([Constraint::Percentage(35), Constraint::Percentage(65)])
                 .areas(body);
         if !self.full_width {
-            let items = rows.iter().map(|s| {
-                let project = crate::ui::project_name(&s.project_path);
+            let list = crate::open_chats::rows(app, &rows);
+            let grouped = matches!(list.first(), Some(Row::Project { .. }));
+            let items = list.iter().map(|row| {
+                let Row::Chat(index, under_task) = row else {
+                    return crate::ui::heading_item(row, theme);
+                };
+                let s = &rows[*index];
+                let label = if grouped {
+                    format!(" {}", crate::ui::chat_name(s))
+                } else {
+                    format!(
+                        " {} · {}",
+                        crate::ui::project_name(&s.project_path),
+                        s.title
+                    )
+                };
+                let indent = match (grouped, under_task) {
+                    (false, _) => "",
+                    (true, false) => "  ",
+                    (true, true) => "    ",
+                };
                 let marker = if s.active {
                     "●"
                 } else if app.activity.unread.contains(&s.id) {
@@ -154,11 +174,11 @@ impl Panel {
                 } else {
                     " "
                 };
-                ratatui::text::Line::from(vec![
-                    format!("{marker} ").into(),
+                ratatui::widgets::ListItem::new(ratatui::text::Line::from(vec![
+                    format!("{indent}{marker} ").into(),
                     crate::ui::agent_icon(crate::codex::is_codex(&s.id)),
-                    format!(" {project} · {}", s.title).into(),
-                ])
+                    label.into(),
+                ]))
             });
             let title = format!(" Чаты {}/{} ", selected.map_or(0, |i| i + 1), rows.len());
             frame.render_stateful_widget(
@@ -170,7 +190,9 @@ impl Panel {
                             .border_style(theme.focused_border(true)),
                     ),
                 left,
-                &mut ListState::default().with_selected(selected),
+                &mut ListState::default().with_selected(list.iter().position(
+                    |row| matches!(row, Row::Chat(index, _) if Some(*index) == selected),
+                )),
             );
         }
         let right = if self.full_width { body } else { right };

@@ -257,6 +257,11 @@ pub fn publish(popup: &mut Popup) {
 pub fn key(popup: &mut Popup, key: KeyCode) -> Option<Target> {
     let mut state = popup.search.take()?;
     let count = state.rows.len();
+    // Letters type the query everywhere except the preview.
+    let key = match state.focus {
+        Focus::Preview => crate::commands::vim_arrow(key).unwrap_or(key),
+        _ => key,
+    };
     let action = match key {
         KeyCode::Enter => popup.entries.get(popup.selected).map(|e| e.target.clone()),
         KeyCode::Tab | KeyCode::BackTab => {
@@ -359,6 +364,19 @@ pub fn key(popup: &mut Popup, key: KeyCode) -> Option<Target> {
     };
     popup.search = Some(state);
     action
+}
+/// Ctrl+h/j/k/l is an arrow in search. In the query Ctrl+H stays free: some terminals
+/// send it for Backspace.
+pub fn control_key(popup: &mut Popup, code: KeyCode) -> Option<Target> {
+    let arrow = crate::commands::vim_arrow(code)?;
+    let browsing = popup
+        .search
+        .as_ref()
+        .is_some_and(|state| matches!(state.focus, Focus::Results | Focus::Preview));
+    if browsing || matches!(arrow, KeyCode::Up | KeyCode::Down) {
+        return key(popup, arrow);
+    }
+    None
 }
 pub fn mouse(popup: &mut Popup, boxes: HitBoxes, mouse: MouseEvent) -> Option<Target> {
     let point = (mouse.column, mouse.row).into();
@@ -747,4 +765,30 @@ fn flow_group_is_project_local() {
         state.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         ["0", "2"]
     );
+}
+
+#[test]
+fn control_letters_move_and_plain_letters_type() {
+    let mut popup = Popup::new(crate::workspace::Kind::Search, Vec::new());
+    let focus = |popup: &Popup| popup.search.as_ref().unwrap().focus;
+    popup.key(KeyCode::Char('j'));
+    assert_eq!(popup.query, "j");
+    // Ctrl+H in the query is not an arrow.
+    control_key(&mut popup, KeyCode::Char('h'));
+    assert!(focus(&popup) == Focus::Query);
+    control_key(&mut popup, KeyCode::Char('о'));
+    assert!(focus(&popup) == Focus::Results);
+    popup.search.as_mut().unwrap().preview = Some(Preview {
+        title: String::new(),
+        text: String::new(),
+        scroll: 0,
+        hit: None,
+    });
+    popup.search.as_mut().unwrap().focus = Focus::Preview;
+    popup.key(KeyCode::Char('j'));
+    popup.key(KeyCode::Char('j'));
+    popup.key(KeyCode::Char('л'));
+    let state = popup.search.as_ref().unwrap();
+    assert_eq!(state.preview.as_ref().unwrap().scroll, 1);
+    assert_eq!(popup.query, "j");
 }

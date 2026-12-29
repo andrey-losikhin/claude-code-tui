@@ -32,6 +32,41 @@ pub fn numbered_panel(key: &crossterm::event::KeyEvent) -> Option<crate::app::Fo
         _ => None,
     }
 }
+/// The arrow for h/j/k/l in either keyboard layout.
+pub fn vim_arrow(code: crossterm::event::KeyCode) -> Option<crossterm::event::KeyCode> {
+    use crossterm::event::KeyCode;
+    let KeyCode::Char(character) = code else {
+        return None;
+    };
+    match crate::app::App::shortcut_character(character) {
+        'h' => Some(KeyCode::Left),
+        'j' => Some(KeyCode::Down),
+        'k' => Some(KeyCode::Up),
+        'l' => Some(KeyCode::Right),
+        _ => None,
+    }
+}
+/// Alt+Shift+h/j/k/l is Alt+arrow: plain Alt+letter already runs commands.
+pub fn panel_arrow(key: crossterm::event::KeyEvent) -> crossterm::event::KeyEvent {
+    use crossterm::event::KeyModifiers;
+    match vim_arrow(key.code) {
+        Some(code) if key.modifiers == KeyModifiers::ALT | KeyModifiers::SHIFT => {
+            crossterm::event::KeyEvent {
+                code,
+                modifiers: KeyModifiers::ALT,
+                ..key
+            }
+        }
+        _ => key,
+    }
+}
+/// Ctrl+j/k is an arrow where plain letters type text.
+pub fn text_arrow(key: &crossterm::event::KeyEvent) -> Option<crossterm::event::KeyCode> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    vim_arrow(key.code).filter(|code| {
+        key.modifiers == KeyModifiers::CONTROL && matches!(code, KeyCode::Up | KeyCode::Down)
+    })
+}
 pub const COMMANDS: &[Command] = &[
     Command {
         key: 'o',
@@ -215,6 +250,29 @@ mod tests {
         assert_eq!(fuzzy_score("Новый чат", "нч"), Some(5));
         assert!(fuzzy_score("abc", "ca").is_none());
         assert!(fuzzy_score("abc", "ab") < fuzzy_score("a__bc", "ab"));
+    }
+    #[test]
+    fn vim_keys_are_arrows_in_both_layouts() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for (keys, arrow) in [
+            ("hр", KeyCode::Left),
+            ("jо", KeyCode::Down),
+            ("kл", KeyCode::Up),
+            ("lд", KeyCode::Right),
+        ] {
+            for c in keys.chars() {
+                let key = |modifiers| KeyEvent::new(KeyCode::Char(c), modifiers);
+                let moved = panel_arrow(key(KeyModifiers::ALT | KeyModifiers::SHIFT));
+                assert_eq!(moved, KeyEvent::new(arrow, KeyModifiers::ALT));
+                assert_eq!(panel_arrow(key(KeyModifiers::ALT)), key(KeyModifiers::ALT));
+                assert_eq!(text_arrow(&key(KeyModifiers::NONE)), None);
+                let vertical = matches!(arrow, KeyCode::Up | KeyCode::Down);
+                assert_eq!(
+                    text_arrow(&key(KeyModifiers::CONTROL)),
+                    vertical.then_some(arrow)
+                );
+            }
+        }
     }
     #[test]
     fn keys_unique() {

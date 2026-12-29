@@ -36,6 +36,7 @@ flowchart LR
 | `main.rs` | Startup, event loop, launching chats, clipboard, temporary snapshots |
 | `runtime.rs` | State of the running TUI, input steps, chat search refresh, hook events, drawing |
 | `app.rs` | Project rows, selected IDs, local overrides, live-state reconciliation |
+| `open_chats.rs` | Order and headings of open chats: project, then z-flow task |
 | `pty.rs` | Child processes, vt100 screens, resizing, input encoding and selection |
 | `sessions.rs` | History scan, latest customTitle/aiTitle, task stages, incremental log cache |
 | `new_chat.rs` | Modal project selection and directory browsing |

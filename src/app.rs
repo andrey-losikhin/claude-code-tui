@@ -759,7 +759,7 @@ impl App {
             return None;
         }
 
-        match key {
+        match crate::commands::vim_arrow(key).unwrap_or(key) {
             KeyCode::Char(character) if Self::shortcut_character(character) == 'q' => {
                 self.status = "Выход: Alt+Q".into();
             }
@@ -772,7 +772,8 @@ impl App {
                 self.search_query.clear();
                 self.refresh_rows();
             }
-            KeyCode::Up | KeyCode::Down => self.move_selection(key == KeyCode::Down),
+            KeyCode::Up => self.move_selection(false),
+            KeyCode::Down => self.move_selection(true),
             KeyCode::Left => self.set_selected_project_collapsed(true),
             KeyCode::Right => self.set_selected_project_collapsed(false),
             KeyCode::Enter => return self.activate_selected_row(),
@@ -1450,6 +1451,59 @@ mod tests {
 
     fn jsonl(rows: &[Value]) -> String {
         rows.iter().map(|row| format!("{row}\n")).collect()
+    }
+
+    #[test]
+    fn open_chats_are_grouped_by_project_and_task() {
+        use crate::open_chats::{Row, order, rows};
+        let open = |id: &str, project: &str| crate::pty::OpenSession {
+            id: id.into(),
+            title: id.into(),
+            project_path: project.into(),
+            active: id == "a",
+            running: true,
+        };
+        let mut app = App::with_config(
+            UserConfig::default(),
+            false,
+            sessions::HistoryScanner::new(),
+            Ok(Default::default()),
+        );
+        app.sessions = [("a", None), ("b", None), ("c", Some("demo")), ("d", None)]
+            .map(|(id, flow)| chat(id, flow))
+            .into();
+        let mut chats = vec![
+            open("a", "/x/api"),
+            open("b", "/y/api"),
+            open("c", "/x/api"),
+            open("d", "/x/api"),
+        ];
+        let ids = order(&app, &chats);
+        assert_eq!(ids, ["c", "a", "d", "b"]);
+        chats.sort_by_key(|chat| ids.iter().position(|id| *id == chat.id));
+        assert_eq!(order(&app, &chats), ids);
+        // The active chat is on screen, so only the others wait.
+        app.activity.unread.extend(["a".into(), "c".into()]);
+        let project = |name: &str, chats, waiting| Row::Project {
+            name: name.into(),
+            chats,
+            waiting,
+        };
+        assert_eq!(
+            rows(&app, &chats),
+            [
+                project("api (x)", 3, 1),
+                Row::Task(Some("demo".into())),
+                Row::Chat(0, true),
+                Row::Task(None),
+                Row::Chat(1, true),
+                Row::Chat(2, true),
+                project("api (y)", 1, 0),
+                Row::Chat(3, false),
+            ]
+        );
+        assert_eq!(rows(&app, &chats[3..]), [Row::Chat(0, false)]);
+        assert!(rows(&app, &[]).is_empty());
     }
 
     #[test]
