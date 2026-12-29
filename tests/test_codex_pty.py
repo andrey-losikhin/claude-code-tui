@@ -110,6 +110,12 @@ while True:time.sleep(1)
         tui.wait(lambda:shown('готово'))
         assert shown('Scout') and shown('37%') and shown('19%') and shown('50%'),screen(tui)[:10]
         assert shown('\U000f5001') and shown('\U000f5000'),screen(tui)[:10]
+        # Limits use the icons instead of names.
+        limits=[line[:48] for line in screen(tui)[:11]]
+        for icon in ('\U000f5000','\U000f5001'):
+            for window in ('5ч','7д'):
+                assert any(f'{icon}  {window}' in line for line in limits),limits
+        assert not any('Claude' in line or 'Codex' in line for line in limits),limits
         tui.send(b'\x1bm')
         tui.wait(lambda:shown('Notes') and codex_note.exists())
         tui.send(b'GoCodexPrivate\x1b:w\r')

@@ -80,6 +80,31 @@ fn panel_block(theme: Theme, focused: bool) -> Block<'static> {
         .title_style(theme.panel_heading(focused))
 }
 
+/// Any use lights at least one cell, and only 100% fills the bar.
+fn filled_cells(percent: u8, width: usize) -> usize {
+    match percent {
+        0 => 0,
+        100.. => width,
+        _ => ((usize::from(percent) * width + 50) / 100)
+            .min(width.saturating_sub(1))
+            .max(1)
+            .min(width),
+    }
+}
+
+/// Nine cells: the agent's icon, or its name when the icon font is unavailable.
+fn agent_label(codex: bool, window: &str, theme: Theme) -> Vec<Span<'static>> {
+    let mut icon = agent_icon(codex);
+    icon.style = theme.agent(codex);
+    let gap = if crate::codex::agent_icons() { 2 } else { 1 };
+    let rest = 9 - icon.content.chars().count();
+    let text = format!("{:gap$}{window}", "");
+    vec![
+        icon,
+        Span::styled(format!("{text:<rest$}"), theme.agent(codex)),
+    ]
+}
+
 fn render_limits(
     frame: &mut Frame,
     limits: Rect,
@@ -90,16 +115,16 @@ fn render_limits(
     let empty = crate::events::Usage::default();
     let usage = active.and_then(|id| activity.usage(id)).unwrap_or(&empty);
     let now = crate::events::unix_now();
-    let agents = [("Claude", false), ("Codex", true)].map(|(name, codex)| {
+    let agents = [false, true].map(|codex| {
         let stored = activity.limits(codex);
-        (name, stored.effective(now), stored)
+        (stored.effective(now), stored)
     });
     // A short panel has room for one line per agent only.
     let compact = limits.height < 9;
     let divided = limits.height >= 11;
     let mut bars = vec![("Контекст".to_owned(), usage.percentages[0], None, None)];
     if !compact {
-        for (codex, (agent, used, stored)) in [false, true].into_iter().zip(&agents) {
+        for (codex, (used, stored)) in [false, true].into_iter().zip(&agents) {
             for (index, window) in ["5ч", "7д"].into_iter().enumerate() {
                 let reset = used[index].and(stored.reset(index)).map(|reset| {
                     let left = crate::events::until(reset, now);
@@ -108,7 +133,7 @@ fn render_limits(
                         None => left,
                     }
                 });
-                bars.push((format!("{agent} {window}"), used[index], reset, Some(codex)));
+                bars.push((window.to_owned(), used[index], reset, Some(codex)));
             }
         }
     }
@@ -151,12 +176,14 @@ fn render_limits(
             Some(codex) => (theme.agent(codex), theme.agent(codex)),
             None => (value_style, theme.project_heading().patch(value_style)),
         };
-        let mut line = Line::from(Span::styled(
-            format!(" {name:<9} "),
-            agent.map(|_| value_style).unwrap_or_default(),
-        ));
+        let mut line = Line::from(" ");
+        match agent {
+            Some(codex) => line.extend(agent_label(codex, &name, theme)),
+            None => line.push_span(format!("{name:<9}")),
+        }
+        line.push_span(" ");
         if let Some(value) = percent {
-            let filled = usize::from(value.min(100)) * width / 100;
+            let filled = filled_cells(value, width);
             line.push_span(Span::styled("▆".repeat(filled), bar_style));
             line.push_span(Span::styled("▆".repeat(width - filled), theme.empty_bar()));
             line.push_span(Span::styled(
@@ -173,9 +200,11 @@ fn render_limits(
         lines.push(line);
     }
     if compact {
-        for (codex, (agent, used, _)) in [false, true].into_iter().zip(&agents) {
+        for (codex, (used, _)) in [false, true].into_iter().zip(&agents) {
             let value_style = theme.agent(codex);
-            let mut line = Line::from(Span::styled(format!(" {agent:<9} "), value_style));
+            let mut line = Line::from(" ");
+            line.extend(agent_label(codex, "", theme));
+            line.push_span(" ");
             for (label, value) in ["5ч ", " · 7д "].into_iter().zip(used) {
                 line.push_span(label);
                 line.push_span(match value {
@@ -193,7 +222,7 @@ fn render_limits(
         || usage.percentages.iter().any(Option::is_some)
         || agents
             .iter()
-            .any(|(_, used, _)| used.iter().any(Option::is_some));
+            .any(|(used, _)| used.iter().any(Option::is_some));
     let title = if known {
         "Лимиты · использовано"
     } else {
@@ -1075,5 +1104,17 @@ mod tests {
                 assert!(cell.modifier.contains(Modifier::REVERSED));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::filled_cells;
+
+    #[test]
+    fn bars_show_any_use_and_fill_only_at_the_limit() {
+        let cells = [0, 1, 6, 12, 19, 50, 99, 100, 105].map(|percent| filled_cells(percent, 10));
+        assert_eq!(cells, [0, 1, 1, 1, 2, 5, 9, 10, 10]);
+        assert_eq!([0, 1].map(|width| filled_cells(50, width)), [0, 1]);
     }
 }

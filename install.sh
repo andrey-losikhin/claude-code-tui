@@ -42,6 +42,7 @@ launcher="$bin_dir/claude-code-tui-launch"
 {
     printf '#!/usr/bin/env bash\nset -euo pipefail\nterminal_kind=%q\n' "$terminal_kind"
     cat <<'LAUNCH'
+# Extra arguments go to the terminal, for example: --class my-window
 bin_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 export PATH="$bin_dir:/usr/local/bin:$PATH"
 terminal_args=()
@@ -67,8 +68,8 @@ if [[ $terminal_kind == kitty ]]; then
     done
 fi
 case $terminal_kind in
-    ghostty) exec ghostty "${terminal_args[@]}" --working-directory="$HOME" -e "$bin_dir/claude-code-tui" ;;
-    kitty) exec kitty "${terminal_args[@]}" --directory="$HOME" "$bin_dir/claude-code-tui" ;;
+    ghostty) exec ghostty "${terminal_args[@]}" --working-directory="$HOME" "$@" -e "$bin_dir/claude-code-tui" ;;
+    kitty) exec kitty "${terminal_args[@]}" --directory="$HOME" "$@" "$bin_dir/claude-code-tui" ;;
 esac
 LAUNCH
 } > "$launcher"

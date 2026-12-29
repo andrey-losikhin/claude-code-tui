@@ -4,6 +4,11 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Use a terminal icon with a translucent ASCII eye in the desktop launcher.
+
+- Mark limits with the Claude and Codex icons instead of names when the icon font is active, and light at least one bar cell for any use.
+
+- Pass extra launcher arguments to the terminal, for example `claude-code-tui-launch --class my-window`.
 
 - Separate Claude and Codex limits with dividers and agent colors, and state that both percentages show usage.
 
