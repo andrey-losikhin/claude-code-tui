@@ -24,6 +24,8 @@ class Tui:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(REPO)
+            env = dict(env, CODEX_HOME=str(Path(env["HOME"])/".codex"),
+                       LC_ALL="C.UTF-8", LANGUAGE="en")
             os.execve(BINARY, [str(BINARY)], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 150, 0, 0))
         self.wait(lambda: "Проекты" in self.text())

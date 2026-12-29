@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap};
 
@@ -80,6 +80,31 @@ fn panel_block(theme: Theme, focused: bool) -> Block<'static> {
         .title_style(theme.panel_heading(focused))
 }
 
+/// Any use lights at least one cell, and only 100% fills the bar.
+fn filled_cells(percent: u8, width: usize) -> usize {
+    match percent {
+        0 => 0,
+        100.. => width,
+        _ => ((usize::from(percent) * width + 50) / 100)
+            .min(width.saturating_sub(1))
+            .max(1)
+            .min(width),
+    }
+}
+
+/// Nine cells: the agent's icon, or its name when the icon font is unavailable.
+fn agent_label(codex: bool, window: &str, theme: Theme) -> Vec<Span<'static>> {
+    let mut icon = agent_icon(codex);
+    icon.style = theme.agent(codex);
+    let gap = if crate::codex::agent_icons() { 2 } else { 1 };
+    let rest = 9 - icon.content.chars().count();
+    let text = format!("{:gap$}{window}", "");
+    vec![
+        icon,
+        Span::styled(format!("{text:<rest$}"), theme.agent(codex)),
+    ]
+}
+
 fn render_limits(
     frame: &mut Frame,
     limits: Rect,
@@ -89,14 +114,37 @@ fn render_limits(
 ) {
     let empty = crate::events::Usage::default();
     let usage = active.and_then(|id| activity.usage(id)).unwrap_or(&empty);
-    let show_reset = limits.width >= 33 && usage.resets.iter().any(Option::is_some);
+    let now = crate::events::unix_now();
+    let agents = [false, true].map(|codex| {
+        let stored = activity.limits(codex);
+        (stored.effective(now), stored)
+    });
+    // A short panel has room for one line per agent only.
+    let compact = limits.height < 9;
+    let divided = limits.height >= 11;
+    let mut bars = vec![("Контекст".to_owned(), usage.percentages[0], None, None)];
+    if !compact {
+        for (codex, (used, stored)) in [false, true].into_iter().zip(&agents) {
+            for (index, window) in ["5ч", "7д"].into_iter().enumerate() {
+                let reset = used[index].and(stored.reset(index)).map(|reset| {
+                    let left = crate::events::until(reset, now);
+                    match crate::events::local_reset(reset).filter(|_| limits.width >= 58) {
+                        Some(date) => format!("{left:<7} · {date}"),
+                        None => left,
+                    }
+                });
+                bars.push((window.to_owned(), used[index], reset, Some(codex)));
+            }
+        }
+    }
+    let show_reset = limits.width >= 33 && bars.iter().any(|(_, _, reset, _)| reset.is_some());
     let prefix = if limits.width >= 42 {
-        " сброс "
+        " сброс через "
     } else {
         " ↻ "
     };
     let reserve = if show_reset {
-        prefix.chars().count() as u16 + 11
+        prefix.chars().count() as u16 + if limits.width >= 58 { 21 } else { 7 }
     } else {
         0
     };
@@ -114,20 +162,34 @@ fn render_limits(
         });
         lines.push(line);
     }
-    for ((name, percent), reset) in ["Контекст", "5 часов", "7 дней"]
-        .into_iter()
-        .zip(usage.percentages)
-        .zip([None, usage.resets[0].as_deref(), usage.resets[1].as_deref()])
-    {
-        let mut line = Line::from(format!(" {name:<9} "));
+    let mut previous = None;
+    for (name, percent, reset, agent) in bars {
+        if divided && agent != previous {
+            let rule = "─".repeat(usize::from(limits.width.saturating_sub(4)));
+            lines.push(Line::from(Span::styled(
+                format!(" {rule}"),
+                theme.empty_bar(),
+            )));
+        }
+        previous = agent;
+        let (value_style, bar_style) = match agent {
+            Some(codex) => (theme.agent(codex), theme.agent(codex)),
+            None => (value_style, theme.project_heading().patch(value_style)),
+        };
+        let mut line = Line::from(" ");
+        match agent {
+            Some(codex) => line.extend(agent_label(codex, &name, theme)),
+            None => line.push_span(format!("{name:<9}")),
+        }
+        line.push_span(" ");
         if let Some(value) = percent {
-            let filled = usize::from(value.min(100)) * width / 100;
-            line.push_span(Span::styled(
-                "▆".repeat(filled),
-                theme.project_heading().patch(value_style),
-            ));
+            let filled = filled_cells(value, width);
+            line.push_span(Span::styled("▆".repeat(filled), bar_style));
             line.push_span(Span::styled("▆".repeat(width - filled), theme.empty_bar()));
-            line.push_span(Span::styled(format!(" {value:>3}%"), value_style));
+            line.push_span(Span::styled(
+                format!(" {value:>3}%"),
+                theme.near_limit(value, value_style),
+            ));
         } else {
             line.push_span("—");
         }
@@ -137,15 +199,34 @@ fn render_limits(
         }
         lines.push(line);
     }
-    let title = if active.is_none() {
-        "Лимиты · откройте чат"
-    } else if usage.model.is_none()
-        && usage.effort.is_none()
-        && usage.percentages.iter().all(Option::is_none)
-    {
-        "Лимиты · нет данных CLI"
+    if compact {
+        for (codex, (used, _)) in [false, true].into_iter().zip(&agents) {
+            let value_style = theme.agent(codex);
+            let mut line = Line::from(" ");
+            line.extend(agent_label(codex, "", theme));
+            line.push_span(" ");
+            for (label, value) in ["5ч ", " · 7д "].into_iter().zip(used) {
+                line.push_span(label);
+                line.push_span(match value {
+                    Some(value) => {
+                        Span::styled(format!("{value}%"), theme.near_limit(*value, value_style))
+                    }
+                    None => Span::raw("—"),
+                });
+            }
+            lines.push(line);
+        }
+    }
+    let known = usage.model.is_some()
+        || usage.effort.is_some()
+        || usage.percentages.iter().any(Option::is_some)
+        || agents
+            .iter()
+            .any(|(used, _)| used.iter().any(Option::is_some));
+    let title = if known {
+        "Лимиты · использовано"
     } else {
-        "Лимиты"
+        "Лимиты · нет данных CLI"
     };
     frame.render_widget(
         Paragraph::new(lines).block(
@@ -228,12 +309,14 @@ pub fn render(
         })
         .areas::<2>(columns[0]);
     let active = open_sessions.iter().find(|s| s.active);
-    if left_areas[0].height >= 10
-        && left_areas[0].width >= 20
-        && std::env::var("CCT_USAGE").as_deref() == Ok("1")
-    {
+    if left_areas[0].height >= 10 && left_areas[0].width >= 20 && crate::config::usage_enabled() {
+        let rows = match left_areas[0].height {
+            0..20 => 7,
+            20..24 => 9,
+            _ => 11,
+        };
         let [limits, projects] =
-            Layout::vertical([Constraint::Length(7), Constraint::Min(3)]).areas(left_areas[0]);
+            Layout::vertical([Constraint::Length(rows), Constraint::Min(3)]).areas(left_areas[0]);
         render_limits(
             frame,
             limits,
@@ -252,7 +335,8 @@ pub fn render(
     let items: Vec<ListItem> = app
         .rows
         .iter()
-        .map(|row| match row {
+        .enumerate()
+        .map(|(position, row)| match row {
             SidebarRow::Project(path) => {
                 let (marker, icon) = if app.collapsed_projects.contains(path) {
                     ("▸", "")
@@ -264,6 +348,24 @@ pub fn render(
                     Span::styled(format!("{icon}  "), theme.project_icon()),
                     Span::styled(project_name(path), theme.project_heading()),
                 ]))
+            }
+            SidebarRow::Flow(path, slug, count) => {
+                let marker = if app.search_query.is_empty()
+                    && app.folded.contains(&(path.clone(), slug.clone()))
+                {
+                    "▸"
+                } else {
+                    "▾"
+                };
+                ListItem::new(Line::from(Span::styled(
+                    flow_row(
+                        &format!("    {marker} [{count}] {slug}"),
+                        app.stage(path, slug),
+                        app.flow_thousands(path, slug),
+                        usize::from(left_areas[0].width.saturating_sub(2)),
+                    ),
+                    theme.project_icon(),
+                )))
             }
             SidebarRow::ShowMore(path) => {
                 let remaining = app.hidden_chats(path);
@@ -308,8 +410,19 @@ pub fn render(
                     ""
                 };
                 ListItem::new(Line::from(vec![
-                    Span::raw("    "),
-                    Span::styled(format!("{icon}  "), icon_style),
+                    if app.sessions[*index].flow.is_some() {
+                        let more = matches!(app.rows.get(position+1),
+                            Some(SidebarRow::Session(next)) if app.sessions[*next].flow.is_some());
+                        Span::styled(
+                            if more { "    ├─ " } else { "    └─ " },
+                            theme.project_icon(),
+                        )
+                    } else {
+                        Span::raw("    ")
+                    },
+                    Span::styled(format!("{icon} "), icon_style),
+                    agent_icon(crate::codex::is_codex(&app.sessions[*index].id)),
+                    Span::raw("  "),
                     Span::styled(pinned, theme.project_icon()),
                     Span::styled(note, theme.project_icon()),
                     Span::raw(app.display_title(*index)),
@@ -330,7 +443,15 @@ pub fn render(
     let sidebar_title = if app.renaming {
         format!("Новое название: {}", app.input_buffer)
     } else if app.selecting_model {
-        format!("Модель (пусто = default): {}", app.input_buffer)
+        format!(
+            "Модель {} (пусто = default): {}",
+            if app.editing_codex_model {
+                "Codex"
+            } else {
+                "Claude"
+            },
+            app.input_buffer
+        )
     } else if app.searching || !app.search_query.is_empty() {
         format!("Поиск: {}", app.search_query)
     } else {
@@ -372,7 +493,9 @@ pub fn render(
                     )
                 };
                 ListItem::new(Line::from(vec![
-                    Span::styled(format!("{icon}  "), style),
+                    Span::styled(format!("{icon} "), style),
+                    agent_icon(crate::codex::is_codex(&session.id)),
+                    Span::raw("  "),
                     Span::styled(
                         if notes.has_note(&session.id) {
                             "✎ "
@@ -456,13 +579,18 @@ pub fn render(
                 "Выберите чат в списке и нажмите Enter."
             }),
             Line::from(""),
-            Line::from("Папка выбирается в окне нового чата; q — выход."),
+            Line::from("Папка выбирается в окне нового чата. Alt+Q - выход."),
         ],
     };
     let chat_title = active
         .map(|session| {
             format!(
-                "Claude Code · {} · {}",
+                "{} · {} · {}",
+                if crate::codex::is_codex(&session.id) {
+                    "Codex"
+                } else {
+                    "Claude Code"
+                },
                 app.activity.label(&session.id),
                 active_tab(session)
             )
@@ -516,46 +644,19 @@ pub fn render(
     }
 
     let footer = Paragraph::new(format!(
-        "{}{}  ·  Alt+N новый чат · Alt+M заметка · Alt+стрелки панели · Alt+X закрыть · Alt+Q выход",
-        app.performance, app.status
+        "{}{}{}  ·  {}",
+        crate::flow::footer(app, active.map(|a| a.id.as_str())),
+        app.performance,
+        app.status,
+        crate::help::footer(app)
     ));
     frame.render_widget(footer, areas[1]);
 
     if app.help_visible {
         let popup = centered_rect(86, 92, frame.area());
-        let mut help_lines = vec![
-            Line::from("Alt+←/→/↑/↓ переход между панелями · мышь: клик и колесо"),
-            Line::from("Alt+M/Ь открыть/скрыть заметку · Alt+↓ фокус nvim"),
-            Line::from("В nvim :w сохранить · :wq закрыть · ✎ в списке означает заметку"),
-            Line::from("Скрытие сохраняет буфер · при выходе nvim спросит о сохранении"),
-            Line::from("↑/↓ в сессиях выбрать чат · Enter открыть диалог"),
-            Line::from("Alt+X/Ч закрыть только активный чат · Alt+Q/Й выйти из TUI"),
-            Line::from("↑/↓ выбрать · ←/→ свернуть или развернуть проект"),
-            Line::from("f или / поиск · r переименовать чат"),
-            Line::from("p закрепить чат · x скрыть проект · m model override"),
-            Line::from("Enter раскрыть папку / открыть выбранный чат"),
-            Line::from("o возобновить · n / Alt+N/Т новый чат: выбор папки"),
-            Line::from("В окне нового чата: ↑/↓ выбор · Enter запуск · Tab браузер"),
-            Line::from("В браузере: Enter/→ вниз · ←/Backspace вверх · Space выбрать"),
-            Line::from("q выйти из списка · Tab из списка в диалог"),
-            Line::from(""),
-            Line::from("Esc / ? закрыть · ↑/↓ прокрутка при узком окне"),
-        ];
-        help_lines.splice(
-            0..0,
-            crate::commands::COMMANDS
-                .iter()
-                .map(|command| Line::from(format!("{} — {}", command.shortcut(), command.label))),
-        );
-        app.help_scroll_limit = help_scroll_limit(popup, &help_lines);
+        app.help_scroll_limit =
+            crate::help::render(frame, popup, app.help_scroll, &app.help_query, theme);
         app.help_scroll = app.help_scroll.min(app.help_scroll_limit);
-        let help = Paragraph::new(help_lines)
-            .alignment(Alignment::Left)
-            .wrap(Wrap { trim: false })
-            .scroll((app.help_scroll, 0))
-            .block(Block::bordered().title("Справка по клавишам"));
-        frame.render_widget(Clear, popup);
-        frame.render_widget(help, popup);
     }
     let picker = app
         .new_chat_dialog
@@ -615,10 +716,44 @@ fn set_pty_cursor(frame: &mut Frame, area: Rect, row: u16, col: u16) {
     }
 }
 
+pub fn agent_icon(codex: bool) -> Span<'static> {
+    use ratatui::style::{Color, Style};
+    let (text, color) = match (crate::codex::agent_icons(), codex) {
+        (true, false) => ("\u{f5000}", Color::Rgb(217, 119, 87)),
+        (true, true) => ("\u{f5001}", Color::Rgb(115, 226, 184)),
+        (false, true) => ("Codex", Color::Rgb(115, 226, 184)),
+        (false, false) => ("Claude", Color::Rgb(217, 119, 87)),
+    };
+    Span::styled(text, Style::default().fg(color))
+}
+
 fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (Rect, usize) {
+    if dialog.choose_agent {
+        let popup = centered_rect(54, 22, frame.area());
+        let mut choices = Vec::new();
+        for codex in [false, true] {
+            let selected = dialog.codex == codex;
+            choices.push(Span::raw(if selected { " [" } else { "  " }));
+            choices.push(agent_icon(codex));
+            if crate::codex::agent_icons() {
+                choices.push(Span::raw(if codex { "  Codex" } else { "  Claude" }));
+            }
+            choices.push(Span::raw(if selected { "]  " } else { "   " }));
+        }
+        frame.render_widget(Clear, popup);
+        frame.render_widget(
+            Paragraph::new(Line::from(choices))
+                .block(Block::bordered().title("Агент · ←/→ · Enter · Esc"))
+                .style(theme.panel_heading(true)),
+            popup,
+        );
+        return (Rect::default(), 0);
+    }
     let popup = centered_rect(86, 86, frame.area());
     let block = Block::bordered()
-        .title(if dialog.browser.is_some() {
+        .title(if dialog.codex {
+            "Новый чат · Codex"
+        } else if dialog.browser.is_some() {
             "Новый чат · выбор папки"
         } else {
             "Новый чат · проекты"
@@ -696,16 +831,101 @@ fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (
     (areas[1], state.offset())
 }
 
-fn help_scroll_limit(popup: Rect, lines: &[Line<'_>]) -> u16 {
-    let width = usize::from(popup.width.saturating_sub(2)).max(1);
-    let content_height = popup.height.saturating_sub(2);
-    let rendered_height: usize = lines
-        .iter()
-        .map(|line| line.width().div_ceil(width).max(1))
-        .sum();
-    rendered_height
-        .saturating_sub(usize::from(content_height))
-        .min(usize::from(u16::MAX)) as u16
+fn text_width(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+fn prefix_within(text: &str, width: usize) -> &str {
+    let end = text
+        .char_indices()
+        .map(|(start, c)| start + c.len_utf8())
+        .take_while(|&end| text_width(&text[..end]) <= width)
+        .last()
+        .unwrap_or(0);
+    &text[..end]
+}
+
+// A narrow sidebar shortens the stage first, then the head; the token count stays.
+fn flow_row(head: &str, stage: Option<&str>, thousands: u64, width: usize) -> String {
+    let tail = if thousands == 0 {
+        String::new()
+    } else {
+        format!(" · {thousands}k")
+    };
+    let room = width.saturating_sub(text_width(&tail));
+    if text_width(head) > room {
+        return match room.checked_sub(1) {
+            Some(space) => format!("{}…{tail}", prefix_within(head, space)),
+            None => tail,
+        };
+    }
+    let stage = stage.and_then(|stage| {
+        let space = room.checked_sub(text_width(head) + text_width(" · "))?;
+        if text_width(stage) <= space {
+            return Some(format!(" · {stage}"));
+        }
+        let kept = prefix_within(stage, space.checked_sub(1)?);
+        (kept.chars().count() >= 2).then(|| format!(" · {kept}…"))
+    });
+    format!("{head}{}{tail}", stage.unwrap_or_default())
+}
+
+pub fn flow_keys(frame: &mut Frame, app: &App, theme: Theme) {
+    let theme = theme.with_orange(app.orange_accent());
+    let search = app.popup.as_ref().is_some_and(|p| p.search.is_some());
+    let mut keys = if search {
+        vec![
+            ("F / А", "Группа задачи / все чаты"),
+            ("C / С", "Копировать /z-flow"),
+        ]
+    } else {
+        vec![
+            ("D / В", "Продолжить в Claude"),
+            ("X / Ч", "Продолжить в Codex"),
+            ("S / Ы", "Все задачи"),
+        ]
+    };
+    if app.popup.is_none() {
+        keys.push(("N / Т", "Новый чат · выбор агента"));
+        keys.push(("T / Е", "Открытые чаты"));
+        keys.push(("B / И", "Привязать чат к задаче"));
+        keys.push((
+            "A / Ф",
+            if app.armed.is_some() {
+                "Отменить автоперенос"
+            } else {
+                "Автоперенос активного чата"
+            },
+        ));
+    }
+    keys.push(("Esc", "Закрыть"));
+    let area = frame.area();
+    let w = area.width.min(44);
+    let h = area.height.min(keys.len() as u16 + 2);
+    let rect = Rect::new(
+        area.x + (area.width - w) / 2,
+        area.bottom().saturating_sub(h + 1).max(area.y),
+        w,
+        h,
+    );
+    let lines = keys
+        .into_iter()
+        .map(|(key, label)| {
+            Line::from(vec![
+                Span::styled(format!(" {key:<8}"), theme.project_icon()),
+                Span::raw(label),
+            ])
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(" Меню · Alt+Space ")
+                .border_style(theme.focused_border(true)),
+        ),
+        rect,
+    );
 }
 
 fn centered_rect(width_percent: u16, height_percent: u16, area: Rect) -> Rect {
@@ -737,7 +957,15 @@ fn active_tab(session: &OpenSession) -> String {
     format!("[{project}] {title}")
 }
 
-fn project_name(path: &Path) -> String {
+pub(crate) fn project_name(path: &Path) -> String {
+    if let Some((date, number)) = crate::codex::scratch_chat(path) {
+        return format!(
+            "Codex · {}.{}.{} · №{number}",
+            &date[8..],
+            &date[5..7],
+            &date[..4]
+        );
+    }
     path.file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_else(|| path.to_str().unwrap_or("Проект"))
@@ -752,6 +980,29 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::style::Modifier;
     use std::path::PathBuf;
+
+    #[test]
+    fn narrow_flow_row_cuts_stage_before_head_and_keeps_tokens() {
+        let head = "[3] orders";
+        for (width, row) in [
+            (40, "[3] orders · Разработка · 120k"),
+            (30, "[3] orders · Разработка · 120k"),
+            (29, "[3] orders · Разработ… · 120k"),
+            (23, "[3] orders · Ра… · 120k"),
+            (22, "[3] orders · 120k"),
+            (17, "[3] orders · 120k"),
+            (16, "[3] orde… · 120k"),
+            (3, " · 120k"),
+        ] {
+            assert_eq!(
+                flow_row(head, Some("Разработка"), 120, width),
+                row,
+                "{width}"
+            );
+        }
+        assert_eq!(flow_row(head, Some("План"), 0, 40), "[3] orders · План");
+        assert_eq!(flow_row(head, None, 0, 40), head);
+    }
 
     #[test]
     fn saved_layout_clamps_and_hides_without_overlapping_panels() {
@@ -853,5 +1104,17 @@ mod tests {
                 assert!(cell.modifier.contains(Modifier::REVERSED));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::filled_cells;
+
+    #[test]
+    fn bars_show_any_use_and_fill_only_at_the_limit() {
+        let cells = [0, 1, 6, 12, 19, 50, 99, 100, 105].map(|percent| filled_cells(percent, 10));
+        assert_eq!(cells, [0, 1, 1, 1, 2, 5, 9, 10, 10]);
+        assert_eq!([0, 1].map(|width| filled_cells(50, width)), [0, 1]);
     }
 }

@@ -34,7 +34,7 @@ title = 'Alpha' if not items else 'Beta'
 with log.open('a') as file: file.write(json.dumps({'id':id,'title':title,'pid':os.getpid()})+'\n')
 history = pathlib.Path(os.environ['HOME'])/'.claude/projects/synthetic'
 history.mkdir(parents=True,exist_ok=True)
-(history/(id+'.jsonl')).write_text(json.dumps({'sessionId':id,'cwd':os.getcwd(),'aiTitle':title})+'\n'+json.dumps({'type':'assistant','message':{'content':[{'type':'text','text':'Unique workspace needle\nSecond response line'},{'type':'tool_use','input':{'secret':'DO NOT INDEX TOOL'}}]}})+'\n')
+(history/(id+'.jsonl')).write_text(json.dumps({'sessionId':id,'cwd':os.getcwd(),'aiTitle':title})+'\n'+json.dumps({'type':'user','message':{'content':'/z-flow task-'+title}})+'\n'+json.dumps({'type':'assistant','message':{'content':[{'type':'text','text':'Unique workspace needle\nSecond response line'},{'type':'tool_use','input':{'secret':'DO NOT INDEX TOOL'}}]}})+'\n')
 print('\x1b[2J\x1b[HCHAT FRAGMENT',flush=True)
 marker = pathlib.Path(os.environ['TRIGGERS'])/(id+'.stop')
 while True:
@@ -60,7 +60,7 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
     notifier.write_text('#!/usr/bin/python3\nimport os, pathlib, sys\npathlib.Path(os.environ["NOTIFICATIONS"]).write_text("|".join(sys.argv[1:]))\n')
     notifier.chmod(0o755)
     clipboard = root/'bin/wl-copy'
-    clipboard.write_text('#!/usr/bin/python3\nimport sys\nsys.stdin.buffer.read()\n')
+    clipboard.write_text('#!/usr/bin/python3\nimport sys, pathlib\npathlib.Path(__file__).with_name("copied").write_bytes(sys.stdin.buffer.read())\n')
     clipboard.chmod(0o755)
     env = dict(os.environ, CCT_USAGE="0", HOME=str(root/'home'), XDG_CONFIG_HOME=str(root/'config'),
                XDG_DATA_HOME=str(root/'data'), PATH=str(root/'bin'), TERM='xterm-256color',
@@ -74,6 +74,10 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
         # All global actions work while the CLI is active, also in Russian.
         tui.send('\x1bр'.encode())
         tui.wait(lambda: any('Справка по клавишам' in line for line in screen(tui)))
+        tui.send('worktree'.encode())
+        tui.wait(lambda: any('поиск: worktree' in line for line in screen(tui)) and not any('Панель проектов' in line for line in screen(tui)))
+        tui.send(b'\x1b')
+        tui.wait(lambda: any('Панель проектов' in line for line in screen(tui)))
         tui.send(b'\x1b')
         tui.send(b'\x1bk')
         tui.wait(lambda: any('Команды:' in line for line in screen(tui)))
@@ -85,11 +89,20 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
         (triggers/(first+'.stop')).touch()
         tui.wait(lambda: any('◆' in line and 'готово' in line for line in screen(tui)))
         assert not notification_log.exists(), 'Notifications must be opt-in'
-        tui.send(b'\x1bt')
+        tui.send(b'\x1bk')
+        tui.send('desktop\r'.encode())
+        tui.wait(lambda: json.loads(config.read_text()).get('desktop_notifications'))
         (triggers/(first+'.stop')).touch()
         tui.wait(lambda: notification_log.exists())
         assert 'DO NOT STORE PROMPT' not in notification_log.read_text()
         assert json.loads(config.read_text())['desktop_notifications']
+        # Alt+W (Russian here) jumps to the chat with the unread reply.
+        tui.send('\x1bц'.encode())
+        tui.wait(lambda: 'Alpha' in screen(tui)[0] and 'готово' in screen(tui)[0])
+        tui.send(b'\x1bw')
+        tui.wait(lambda: any('Нет чатов, ждущих ответа' in line for line in screen(tui)))
+        tui.send(b'\x1bj')
+        tui.wait(lambda: 'Alpha' not in screen(tui)[0])
         tui.send(b'\x1bj')
         tui.wait(lambda: 'Alpha' in screen(tui)[0] and 'готово' in screen(tui)[0])
         assert not any('◆' in line for line in screen(tui))
@@ -98,12 +111,30 @@ os.execv('/usr/bin/nvim',['nvim','--clean','-i','NONE','-n',*sys.argv[1:]])
         tui.send(b'Beta\r')
         tui.wait(lambda: 'Beta' in screen(tui)[0])
         assert len(records(launches))==2, 'Switcher restarted a live CLI'
+        # Alt+PageUp/PageDown cycle through open chats from inside the dialogue.
+        tui.send(b'\x1b[5;3~')
+        tui.wait(lambda: 'Alpha' in screen(tui)[0])
+        tui.send(b'\x1b[6;3~')
+        tui.wait(lambda: 'Beta' in screen(tui)[0])
+        assert len(records(launches))==2, 'Cycling restarted a live CLI'
         tui.send(b'\x1bz')
         tui.send(b'\x1bh')
         tui.send(b'\x1b')
         assert str(root/'project') in json.loads(config.read_text())['collapsed_projects']
         # Chat search defaults to titles; opt-in body hits open the chat, not an editor.
         tui.send('\x1bа'.encode())
+        tui.send(b'\x1b ')
+        tui.wait(lambda: any('F / А' in line for line in screen(tui)))
+        tui.send(b'\x1b[200~Beta\x1b[201~')
+        tui.wait(lambda: any('1 чатов' in line for line in screen(tui)))
+        tui.wait(lambda: any('task-Beta' in line for line in screen(tui)))
+        tui.send(b'\x1b f')
+        tui.wait(lambda: any('[task-Beta]' in line for line in screen(tui)) and any('1 чатов' in line for line in screen(tui)))
+        tui.send('\x1b с'.encode())
+        copied = root/'bin/copied'
+        tui.wait(lambda: copied.exists() and copied.read_text() == '/z-flow task-Beta')
+        tui.send(b'\x1b f')
+        tui.wait(lambda: any('2 чатов' in line for line in screen(tui)))
         tui.send(b'Unique')
         tui.wait(lambda: any('0 чатов' in line for line in screen(tui)))
         tui.send(b'\t ')

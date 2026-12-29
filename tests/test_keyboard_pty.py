@@ -11,9 +11,11 @@ with tempfile.TemporaryDirectory(prefix='claude-keyboard-') as directory:
     capture = root/'input'
     fake = root/'bin/claude'
     fake.write_text('''#!/usr/bin/python3
-import os, tty
+import os, signal, tty
 tty.setraw(0)
 os.write(1, b'CLI KEYS READY\\x1b[?2004h\\x1b[?1h')
+with open(os.environ['KEY_CAPTURE'] + '.pid', 'w') as f: f.write(str(os.getpid()))
+os.kill(os.getpid(), signal.SIGSTOP)
 while True:
     data=os.read(0,4096)
     with open(os.environ['KEY_CAPTURE'], 'ab') as f: f.write(data)
@@ -27,6 +29,10 @@ while True:
         assert b'\x1b[?2004h' in tui.data
         tui.send(b'n\r')
         tui.wait(lambda: 'CLIKEYSREADY' in tui.text())
+        pid_file = capture.with_suffix('.pid')
+        tui.wait(lambda: pid_file.exists() and pid_file.read_text())
+        stat = Path('/proc') / pid_file.read_text() / 'stat'
+        tui.wait(lambda: stat.read_bytes().rsplit(b') ', 1)[1].startswith(b'T '))
         for incoming, outgoing in [
             (b'\x1b[13;2u', b'\x1b[13;2u'),
             (b'\x1b[13;6u', b'\x1b[13;6u'),

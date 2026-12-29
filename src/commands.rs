@@ -64,6 +64,11 @@ pub const COMMANDS: &[Command] = &[
         label: "Новый чат",
     },
     Command {
+        key: '6',
+        russian: '6',
+        label: "Новый чат Codex",
+    },
+    Command {
         key: 's',
         russian: 'ы',
         label: "Быстро переключить чат",
@@ -72,6 +77,11 @@ pub const COMMANDS: &[Command] = &[
         key: 'j',
         russian: 'о',
         label: "Предыдущий чат",
+    },
+    Command {
+        key: 'w',
+        russian: 'ц',
+        label: "Следующий чат, ждущий ответа",
     },
     Command {
         key: 'f',
@@ -117,16 +127,6 @@ pub const COMMANDS: &[Command] = &[
         key: 'd',
         russian: 'в',
         label: "Развернуть / восстановить чат",
-    },
-    Command {
-        key: 't',
-        russian: 'е',
-        label: "Включить / выключить desktop уведомления",
-    },
-    Command {
-        key: 'a',
-        russian: 'ф',
-        label: "Включить / выключить звук уведомлений",
     },
     Command {
         key: 'i',

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128">
+  <title>VertuhAI</title>
+  <rect width="128" height="128" rx="28" fill="#15151E"/>
+  <path fill="#B4A1FF" d="M15 46V30L27 18H48V30H30L27 33V46ZM113 46V30L101 18H80V30H98L101 33V46ZM15 63H30L64 94L98 63H113V70L68 111H60L15 70Z"/>
+  <path fill="#73E2B8" fill-rule="evenodd" d="M29 54Q64 13 99 54Q64 95 29 54ZM53 54a11 11 0 1 0 22 0a11 11 0 1 0-22 0"/>
+</svg>

@@ -3,6 +3,8 @@ use ratatui::style::{Color, Modifier, Style};
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     orange: bool,
+    // Some(true) is Codex, Some(false) is Claude, None means no chat.
+    agent: Option<bool>,
     truecolor: bool,
     colors_enabled: bool,
     bright_colors_enabled: bool,
@@ -34,6 +36,7 @@ impl Theme {
 
         Self {
             orange: false,
+            agent: None,
             truecolor: colorterm_has_color,
             colors_enabled,
             bright_colors_enabled,
@@ -50,11 +53,39 @@ impl Theme {
         self.orange
     }
 
+    pub fn for_chat(mut self, id: Option<&str>) -> Self {
+        self.agent = id.map(crate::codex::is_codex);
+        self
+    }
     fn accent(self) -> Color {
+        if self.agent == Some(true) {
+            return match (self.truecolor, self.bright_colors_enabled) {
+                (true, _) => Color::Rgb(115, 226, 184),
+                (_, true) => Color::Indexed(79),
+                _ => Color::Cyan,
+            };
+        }
         match (self.truecolor, self.bright_colors_enabled) {
             (true, _) => Color::Rgb(217, 119, 87),
             (_, true) => Color::Indexed(173),
             _ => Color::Yellow,
+        }
+    }
+
+    /// Agent color regardless of the accent toggle.
+    pub fn agent(mut self, codex: bool) -> Style {
+        if !self.colors_enabled {
+            return Style::default();
+        }
+        self.agent = Some(codex);
+        Style::default().fg(self.accent())
+    }
+
+    pub fn near_limit(self, percent: u8, normal: Style) -> Style {
+        if percent >= 90 && self.colors_enabled {
+            self.stopped_icon().add_modifier(Modifier::BOLD)
+        } else {
+            normal
         }
     }
 
@@ -154,7 +185,7 @@ impl Theme {
         }
         // ANSI palette slots are resolved by the terminal's current theme.
         let color = match (self.colors_enabled, self.bright_colors_enabled) {
-            _ if self.orange => self.accent(),
+            _ if self.orange || (self.agent.is_some() && self.colors_enabled) => self.accent(),
             (true, true) => Color::LightMagenta,
             (true, false) => Color::Magenta,
             _ => Color::Reset,
@@ -216,6 +247,7 @@ mod tests {
             for bright_colors_enabled in [false, true] {
                 let theme = Theme {
                     orange: false,
+                    agent: None,
                     truecolor: false,
                     colors_enabled: true,
                     bright_colors_enabled,
@@ -254,6 +286,7 @@ mod tests {
         }
         let monochrome = Theme {
             orange: false,
+            agent: None,
             truecolor: false,
             colors_enabled: false,
             bright_colors_enabled: false,
@@ -271,6 +304,58 @@ mod tests {
                 .focused_title(true)
                 .add_modifier
                 .contains(Modifier::BOLD)
+        );
+    }
+
+    #[test]
+    fn agent_focus_color_ignores_accent_toggle() {
+        let colored = Theme {
+            orange: false,
+            agent: None,
+            truecolor: true,
+            colors_enabled: true,
+            bright_colors_enabled: true,
+            light_background: Some(false),
+        };
+        let monochrome = Theme {
+            colors_enabled: false,
+            bright_colors_enabled: false,
+            truecolor: false,
+            ..colored
+        };
+        let chats = [
+            ("pending-codex-1", Color::Rgb(115, 226, 184)),
+            ("claude-chat", Color::Rgb(217, 119, 87)),
+        ];
+        for (codex, (_, color)) in [true, false].into_iter().zip(chats) {
+            assert_eq!(colored.agent(codex).fg, Some(color));
+            assert_eq!(monochrome.agent(codex), Style::default());
+        }
+        for accent_toggle in [false, true] {
+            let chatless = colored.with_orange(accent_toggle).for_chat(None);
+            for (id, color) in chats {
+                let theme = chatless.for_chat(Some(id));
+                assert_eq!(theme.focused_border(true).fg, Some(color));
+                assert_eq!(theme.focused_title(true).fg, Some(color));
+                assert_eq!(theme.focused_border(false).fg, Some(Color::DarkGray));
+                assert_eq!(theme.panel_border(), chatless.panel_border());
+
+                let plain = monochrome.with_orange(accent_toggle).for_chat(Some(id));
+                assert_eq!(plain.focused_border(true).fg, Some(Color::Reset));
+                assert_eq!(plain.focused_title(true).fg, Some(Color::Reset));
+                assert_eq!(plain.selected_row(), monochrome.selected_row());
+            }
+        }
+        for (id, _) in chats {
+            assert_eq!(
+                colored.for_chat(Some(id)).selected_row(),
+                colored.selected_row()
+            );
+        }
+        assert_eq!(colored.focused_border(true).fg, Some(Color::LightMagenta));
+        assert_eq!(
+            colored.with_orange(true).focused_border(true).fg,
+            Some(Color::Rgb(217, 119, 87))
         );
     }
 }

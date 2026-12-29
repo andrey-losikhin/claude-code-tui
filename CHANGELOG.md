@@ -4,6 +4,90 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Copy wrapped chat text as whole paragraphs whatever character a row starts with, and drop quote bars from replies that open with a quote and from nested quotes.
+
+- Keep the interface responsive while copying: the clipboard program runs in the background and queued mouse motion no longer redraws every step.
+
+- Use a terminal icon with a translucent ASCII eye in the desktop launcher.
+
+- Mark limits with the Claude and Codex icons instead of names when the icon font is active, and light at least one bar cell for any use.
+
+- Pass extra launcher arguments to the terminal, for example `claude-code-tui-launch --class my-window`.
+
+- Separate Claude and Codex limits with dividers and agent colors, and state that both percentages show usage.
+
+- Group all shortcuts by section in Alt+H, use two columns in wide windows, and show the focused panel's keys in the footer.
+
+- Switch between open chats from any panel with Alt+PageUp/PageDown.
+
+- Ask for confirmation when Alt+X would close a chat that is still working.
+
+- Jump to the next chat waiting for a reply or permission with Alt+W.
+
+- Show limits from 90% in red and the time left until each reset.
+
+- Search shortcuts by typing in Alt+H.
+
+- Move the notification toggles to the command palette. Alt+T and Alt+A now reach the CLI.
+
+- Q in the project list no longer exits; use Alt+Q.
+
+- Fixed history updates stopping after a Codex command with a non-breaking space before a state file name.
+
+- Fixed Alt+6 (new Codex chat) and Alt+letter shortcuts being taken by Kitty tab bindings in the application window.
+
+- Show five-hour and weekly limits for both Claude and Codex without an open chat, and keep the last known Claude values across restarts.
+
+- Offer the other agent, manually or through the armed transfer, when the current one has used 90% of its five-hour limit.
+
+- Color the focused panel border by agent regardless of Alt+Y, and show the task stage and latest context size in task headers.
+
+- Bind a chat to a task by hand with Alt+Space → B. The binding survives restarts.
+
+- Ask which state file to continue from when a task has two, instead of blocking the launch.
+
+- Read only the appended part of growing chat histories.
+
+- Read messages and subagents from Codex 0.177+ history, restoring flow groups, search and handoff detection. Group flow chats when text follows an existing task name or the task state was written from the shell. Claude and Codex labels now have distinct colors.
+
+- Fixed Kitty startup with the agent icon font installed.
+
+- Show Claude and Codex logos in Kitty with agent names as a fallback.
+
+- Fixed flow menu shortcuts with Alt held, including Claude and Codex continuation.
+
+- Prefer Kitty when both supported terminals are installed.
+
+- Fixed Codex launch from desktop sessions missing the user npm prefix. Show indexed Codex thread names, user prompt previews and a distinct `>_` marker.
+
+- Separated dated Codex scratch folders from regular projects and added spacing after chat icons. Claude chats now use ✦.
+
+- Added optional Codex chats, shared task navigation, history search, usage indicators and agent-specific accents. Claude remains the default.
+
+### Added
+
+- Added the VertuhAI logo to the README and desktop launcher.
+
+- Browse live chat previews and close individual sessions from Alt+Space → T with English and Russian Vim keys.
+
+- Ctrl-click visible project file paths in chat to edit them at the indicated line in your configured Neovim.
+
+- Group z-flow chats in the sidebar with chat counts and tree branches. Alt+Space opens a contextual menu with English and Russian bindings for task navigation, continuation, automatic handoff, filtering and copying.
+
+- Copy words and paragraphs with repeated clicks, or use the chat border to copy quotes and code. Shift-drag preserves formatting. Copied selections flash for 500 ms.
+
+### Fixed
+
+- Recover z-flow groups from unambiguous handoffs and project state edits when the command lacks a task name.
+
+- Keep reading streamed responses after interrupted PTY reads.
+- Resume suspended PTY sessions on keyboard input and reject overflowing pastes before sending any part of them.
+
+- Respect persistent usage panel opt-in and join quoted prose across padded line breaks.
+
+- Strip decorative quote bars from mouse selections while preserving table borders.
+
+- Join terminal wraps and likely word-wrapped prose when copying chat selections.
 
 ### Changed
 

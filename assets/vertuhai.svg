@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="592" height="128" viewBox="0 0 592 128">
+  <title>VertuhAI</title>
+  <rect width="592" height="128" rx="28" fill="#15151E"/>
+  <path fill="#B4A1FF" d="M54 68H74L83 111H45Z"/>
+  <circle cx="64" cy="44" r="31" fill="#B4A1FF"/>
+  <circle cx="64" cy="44" r="23" fill="#15151E"/>
+  <g transform="translate(64 44) scale(0.67)">
+    <path fill="#73E2B8" d="M-28 0Q0 -32 28 0Q0 32 -28 0Z"/>
+    <circle cx="0" cy="0" r="9" fill="#15151E"/>
+  </g>
+  <path fill="#B4A1FF" d="M20 20L27 26Q15 44 27 62L20 68Q3 44 20 20M108 20L101 26Q113 44 101 62L108 68Q125 44 108 20"/>
+  <g fill="none" stroke="#B4A1FF" stroke-width="10" stroke-linejoin="bevel">
+    <path d="M140 30V53L156 94H160L176 53V30"/>
+    <path d="M230 92H202L194 84V60L202 52H222L230 60V73H194"/>
+    <path d="M248 52H258V97M258 66L272 52H284M248 92H275"/>
+    <path d="M302 52H338M314 33V84L322 92H338"/>
+    <path d="M356 47V84L364 92H378L392 80M392 47V97"/>
+    <path d="M410 30V97M410 64L424 52H438L446 60V97"/>
+    <g stroke="#73E2B8">
+      <path d="M464 97V48L477 35H487L500 48V97M464 72H500"/>
+      <path d="M518 35H554M536 35V92M518 92H554"/>
+    </g>
+  </g>
+</svg>

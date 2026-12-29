@@ -57,6 +57,10 @@ while True:
         tui.wait(lambda: any(r['id']==second and r['hex']=='62' for r in records(inputs)))
         # Dialogue starts at column 49, inner column 50: x=70 becomes local x=21.
         tui.wait(lambda: any(r['id']==second and bytes.fromhex(r['hex']).startswith(b'\x1b[<0;21;2M') for r in records(inputs)))
+        for up in (False, True):
+            tui.send(mouse(70,3,16,up))
+            expected = mouse(21,2,16,up)
+            tui.wait(lambda: any(r['id']==second and expected in bytes.fromhex(r['hex']) for r in records(inputs)))
         tui.send(mouse(70,3,64))
         tui.wait(lambda: any(r['id']==second and bytes.fromhex(r['hex'])==b'\x1b[<64;21;2M' for r in records(inputs)))
         # Native Ctrl+C ends CLI; plain n now opens picker from projects focus.
