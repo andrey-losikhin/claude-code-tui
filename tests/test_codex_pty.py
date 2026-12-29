@@ -85,9 +85,10 @@ while True:time.sleep(1)
     config.write_text(json.dumps(dict(projects=list(map(str,folders)))))
     tui=Tui(dict(env,XDG_CONFIG_HOME=str(root/'folders')))
     try:
-        tui.wait(lambda:any('18.12.2026' in line for line in screen(tui)))
-        sidebar='\n'.join(line[:42] for line in screen(tui))
         labels=['new-chat','Codex · 23.12.2026 · №1','Codex · 23.12.2026 · №2','Codex · 18.12.2026 · №1']
+        # The frame can arrive in parts: wait for complete labels.
+        tui.wait(lambda:all(any(label in line[:42] for line in screen(tui)) for label in labels))
+        sidebar='\n'.join(line[:42] for line in screen(tui))
         assert all(label in sidebar for label in labels),sidebar
         assert sorted(labels,key=sidebar.index)==labels
         tui.send(b'\x1bq')
