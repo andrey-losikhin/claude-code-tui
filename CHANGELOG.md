@@ -4,6 +4,12 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Continue a task with your own message, such as an approval or an external review, with Alt+Space, then Shift+D or Shift+X.
+
+- Review a task in Codex and hand the finished review back to Claude with Alt+Space, then R.
+
+- Pick the agent for a new chat with D (Claude) or X (Codex) in a small window without the solid orange background.
+
 - Draw the Claude and Codex icons two cells wide in Kitty.
 
 - Copy wrapped chat text as whole paragraphs whatever character a row starts with, and drop quote bars from replies that open with a quote and from nested quotes.

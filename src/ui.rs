@@ -2,6 +2,7 @@ use std::path::Path;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap};
 
@@ -668,6 +669,8 @@ pub fn render(
         let popup = centered_rect(88, 80, frame.area());
         if dialog.search.is_some() {
             search_layout = Some(crate::chat_search::render(frame, dialog, popup, theme));
+        } else if dialog.kind == crate::workspace::Kind::Message {
+            render_message(frame, dialog, popup, theme);
         } else {
             frame.render_widget(Clear, popup);
             let entries = dialog.filtered();
@@ -707,6 +710,56 @@ pub fn render(
     }
 }
 
+// Rows of the message, wrapped by cells so that the cursor position is exact.
+fn message_rows(text: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let mut row = String::new();
+        let mut used = 0;
+        for c in line.chars() {
+            let cells = Span::raw(c.encode_utf8(&mut [0; 4]) as &str).width();
+            if used + cells > width {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            row.push(c);
+            used += cells;
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+fn render_message(frame: &mut Frame, dialog: &crate::workspace::Popup, popup: Rect, theme: Theme) {
+    let task = dialog.entries.first().map_or("", |e| e.label.as_str());
+    let block = Block::bordered()
+        .border_style(theme.focused_border(true))
+        .title(format!("{}: {task}", dialog.title()))
+        .title_bottom(if dialog.hint.is_empty() {
+            "Enter запустить · Alt+Enter новая строка · Esc отмена"
+        } else {
+            &dialog.hint
+        });
+    let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    // One column is kept for the cursor after a full row.
+    let width = usize::from(inner.width.saturating_sub(1));
+    if width < 2 || inner.height == 0 {
+        return;
+    }
+    let rows = message_rows(&dialog.query, width);
+    let skipped = rows.len().saturating_sub(usize::from(inner.height));
+    let visible: Vec<Line> = rows[skipped..]
+        .iter()
+        .map(|r| Line::raw(r.as_str()))
+        .collect();
+    let column = visible.last().map_or(0, Line::width).min(width);
+    let row = visible.len().saturating_sub(1);
+    frame.render_widget(Paragraph::new(visible), inner);
+    frame.set_cursor_position((inner.x + column as u16, inner.y + row as u16));
+}
+
 fn set_pty_cursor(frame: &mut Frame, area: Rect, row: u16, col: u16) {
     if row < area.height.saturating_sub(2) && col < area.width.saturating_sub(2) {
         frame.set_cursor_position((
@@ -732,26 +785,40 @@ pub fn agent_icon(codex: bool) -> Span<'static> {
 
 fn render_new_chat(frame: &mut Frame, dialog: &NewChatDialog, theme: Theme) -> (Rect, usize) {
     if dialog.choose_agent {
-        let popup = centered_rect(54, 22, frame.area());
-        let mut choices = Vec::new();
-        for codex in [false, true] {
-            let selected = dialog.codex == codex;
-            choices.push(Span::raw(if selected { " [" } else { "  " }));
-            let mut icon = agent_icon(codex);
-            if !crate::codex::agent_icons() {
-                icon.content = icon.content.trim_end().to_owned().into();
-            }
-            choices.push(icon);
-            if crate::codex::agent_icons() {
-                choices.push(Span::raw(if codex { " Codex" } else { " Claude" }));
-            }
-            choices.push(Span::raw(if selected { "]  " } else { "   " }));
-        }
+        let area = frame.area();
+        let (w, h) = (area.width.min(44), area.height.min(4));
+        let popup = Rect::new(
+            area.x + (area.width - w) / 2,
+            area.y + (area.height - h) / 2,
+            w,
+            h,
+        );
+        let choices: Vec<Line> = [("D / В", false), ("X / Ч", true)]
+            .into_iter()
+            .map(|(key, codex)| {
+                let mut spans = vec![
+                    Span::raw(if dialog.codex == codex { " > " } else { "   " }),
+                    Span::raw(format!("{key:<8}")),
+                    agent_icon(codex),
+                ];
+                if crate::codex::agent_icons() {
+                    spans.push(Span::raw(if codex { " Codex" } else { " Claude" }));
+                }
+                let line = Line::from(spans);
+                if dialog.codex == codex {
+                    line.bold()
+                } else {
+                    line
+                }
+            })
+            .collect();
         frame.render_widget(Clear, popup);
         frame.render_widget(
-            Paragraph::new(Line::from(choices))
-                .block(Block::bordered().title("Агент · ←/→ · Enter · Esc"))
-                .style(theme.panel_heading(true)),
+            Paragraph::new(choices).block(
+                Block::bordered()
+                    .border_style(theme.panel_border())
+                    .title("Агент · буква или ↑/↓, Enter · Esc"),
+            ),
             popup,
         );
         return (Rect::default(), 0);
@@ -889,12 +956,16 @@ pub fn flow_keys(frame: &mut Frame, app: &App, theme: Theme) {
         vec![
             ("D / В", "Продолжить в Claude"),
             ("X / Ч", "Продолжить в Codex"),
+            ("Shift+D / В", "В Claude со своим сообщением"),
+            ("Shift+X / Ч", "В Codex со своим сообщением"),
             ("S / Ы", "Все задачи"),
         ]
     };
     if app.popup.is_none() {
         keys.push(("N / Т", "Новый чат · выбор агента"));
         keys.push(("T / Е", "Открытые чаты"));
+        keys.push(("R / К", "Ревью в Codex / разбор в Claude"));
+        keys.push(("Shift+R / К", "Ревью со своим сообщением"));
         keys.push(("B / И", "Привязать чат к задаче"));
         keys.push((
             "A / Ф",
@@ -907,7 +978,7 @@ pub fn flow_keys(frame: &mut Frame, app: &App, theme: Theme) {
     }
     keys.push(("Esc", "Закрыть"));
     let area = frame.area();
-    let w = area.width.min(44);
+    let w = area.width.min(48);
     let h = area.height.min(keys.len() as u16 + 2);
     let rect = Rect::new(
         area.x + (area.width - w) / 2,
@@ -919,7 +990,7 @@ pub fn flow_keys(frame: &mut Frame, app: &App, theme: Theme) {
         .into_iter()
         .map(|(key, label)| {
             Line::from(vec![
-                Span::styled(format!(" {key:<8}"), theme.project_icon()),
+                Span::styled(format!(" {key:<13}"), theme.project_icon()),
                 Span::raw(label),
             ])
         })
@@ -987,6 +1058,13 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::style::Modifier;
     use std::path::PathBuf;
+
+    #[test]
+    fn message_wraps_by_cells_and_keeps_empty_rows() {
+        assert_eq!(message_rows("", 4), [""]);
+        assert_eq!(message_rows("абвгд\n\nя", 4), ["абвг", "д", "", "я"]);
+        assert_eq!(message_rows("界界界", 5), ["界界", "界"]);
+    }
 
     #[test]
     fn narrow_flow_row_cuts_stage_before_head_and_keeps_tokens() {

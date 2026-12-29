@@ -1,4 +1,4 @@
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
@@ -15,8 +15,14 @@ pub enum Target {
     Chat(String, PathBuf),
     /// Chat id and the task to bind it to; `None` removes the binding.
     Bind(String, Option<String>),
-    /// Project, task, whether it goes to Codex and the state file picked out of two.
-    State(PathBuf, String, bool, crate::flow::StateSource),
+    /// Project, task, whether it goes to Codex, the state file picked out of two and
+    /// the user's message.
+    State(PathBuf, String, bool, crate::flow::StateSource, String),
+    /// Project, task, whether it goes to Codex and the review step, if it is one; the
+    /// message is the popup's query.
+    Message(PathBuf, String, bool, Option<crate::flow::Review>),
+    /// A confirmed review step with the user's message.
+    Review(PathBuf, String, crate::flow::Review, String),
     Note(String, PathBuf),
     Search {
         id: String,
@@ -34,6 +40,7 @@ pub struct Entry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Flows,
+    Message,
     Workspaces,
     WorkspaceName,
     Close,
@@ -65,6 +72,7 @@ impl Popup {
     pub fn title(&self) -> &'static str {
         match self.kind {
             Kind::Flows => "Z-flow",
+            Kind::Message => "Сообщение к задаче",
             Kind::Workspaces => "Менеджер сессий",
             Kind::WorkspaceName => "Название сессии",
             Kind::Close => "Чат ещё работает",
@@ -92,6 +100,47 @@ impl Popup {
             .collect();
         items.sort_by_key(|(score, _)| *score);
         items.into_iter().map(|(_, entry)| entry).collect()
+    }
+    /// Adds to the message, keeping its line breaks. Text over the limit is refused whole:
+    /// a silently cut review would be worse.
+    pub fn append_message(&mut self, text: &str) {
+        let text: String = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', "    ")
+            .chars()
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect();
+        if self.query.len() + text.len() > crate::flow::MESSAGE_LIMIT {
+            self.hint = "Не вставлено: текст больше 100 КиБ, сохраните его в файл".into();
+        } else {
+            self.query.push_str(&text);
+            self.hint.clear();
+        }
+    }
+    /// Returns the target on Enter; Esc is handled by the caller.
+    pub fn message_key(&mut self, key: &KeyEvent) -> Option<Target> {
+        let newline = KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL;
+        match key.code {
+            KeyCode::Enter if key.modifiers.intersects(newline) => self.append_message("\n"),
+            KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => {
+                self.append_message("\n")
+            }
+            KeyCode::Enter => return self.entries.first().map(|entry| entry.target.clone()),
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.hint.clear();
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) =>
+            {
+                self.append_message(c.encode_utf8(&mut [0; 4]))
+            }
+            _ => {}
+        }
+        None
     }
     pub fn key(&mut self, key: KeyCode) -> Option<Target> {
         if self.search.is_some() {
@@ -124,4 +173,37 @@ impl Popup {
         }
         None
     }
+}
+
+#[test]
+fn message_keeps_lines_and_refuses_oversized_text() {
+    let target = Target::Message(PathBuf::from("/p"), "demo".into(), true, None);
+    let mut popup = Popup::new(
+        Kind::Message,
+        vec![Entry {
+            label: String::new(),
+            target,
+        }],
+    );
+    let key = |code, modifiers| KeyEvent::new(code, modifiers);
+    popup.append_message("a\r\nb\rc\x1b\td");
+    assert_eq!(popup.query, "a\nb\nc    d");
+    for (code, modifiers) in [
+        (KeyCode::Enter, KeyModifiers::ALT),
+        (KeyCode::Enter, KeyModifiers::SHIFT),
+        (KeyCode::Char('j'), KeyModifiers::CONTROL),
+        (KeyCode::Char('Я'), KeyModifiers::SHIFT),
+        (KeyCode::Char('x'), KeyModifiers::ALT),
+    ] {
+        assert!(popup.message_key(&key(code, modifiers)).is_none());
+    }
+    assert_eq!(popup.query, "a\nb\nc    d\n\n\nЯ");
+    popup.message_key(&key(KeyCode::Backspace, KeyModifiers::NONE));
+    popup.append_message(&"x".repeat(crate::flow::MESSAGE_LIMIT));
+    assert_eq!(popup.query, "a\nb\nc    d\n\n\n");
+    assert!(!popup.hint.is_empty());
+    assert!(matches!(
+        popup.message_key(&key(KeyCode::Enter, KeyModifiers::NONE)),
+        Some(Target::Message(_, slug, true, None)) if slug == "demo"
+    ));
 }

@@ -394,10 +394,54 @@ def vanished_choice():
             case.tui.cleanup()
 
 
+# The message window ignores global shortcuts, survives the state question and reaches both CLIs.
+def message_with_command():
+    with tempfile.TemporaryDirectory(prefix='tui-flow-message-') as directory:
+        case = TwoStates(directory)
+        title = 'Сообщение к задаче: demo'
+        mark = '\n\nСообщение пользователя:\n'
+        try:
+            case.select_task()
+            case.tui.send(b'\x1b D')
+            case.tui.wait(lambda: case.shown(title+' · Claude'))
+            case.tui.send('утверждаю'.encode())
+            case.tui.send(b'\x1b2')
+            case.tui.send(b'\x1b ')
+            case.tui.send(b'\x1b\r')
+            case.tui.send('\x1b[200~ревью:\r1. name:other\x1b[201~'.encode())
+            case.tui.wait(lambda: case.shown('1. name:other') and case.shown(title))
+            assert case.settled_launches() == 0, records(case.log)
+            case.tui.send(b'\r')
+            case.tui.wait(lambda: case.shown(CHOOSE))
+            case.tui.send(b'\r')
+            case.tui.wait(lambda: len(records(case.log)) == 1)
+            agent, args, _ = records(case.log)[0]
+            assert agent == 'claude' and STATE_PATHS[0] in args[-1], args
+            assert args[-1].endswith(mark+'утверждаю\nревью:\n1. name:other'), args
+            case.modern.unlink()
+            case.legacy.unlink()
+            case.select_task()
+            case.tui.send('\x1b Ч'.encode())
+            case.tui.wait(lambda: case.shown(title+' · Codex'))
+            case.tui.send(b'\x1b')
+            case.tui.wait(lambda: not case.shown(title))
+            assert case.settled_launches() == 1, records(case.log)
+            case.tui.send(b'\x1b X')
+            case.tui.wait(lambda: case.shown(title+' · Codex'))
+            case.tui.send(b'ok\r')
+            case.tui.wait(lambda: len(records(case.log)) == 2)
+            agent, args, _ = records(case.log)[1]
+            assert agent == 'codex' and args[-1] == '$zc-flow demo'+mark+'ok', args
+            case.quit()
+        finally:
+            case.tui.cleanup()
+
+
 # Every case owns its directory and TUI and mostly waits, so they run side by side.
 context = multiprocessing.get_context('fork')
 workers = [context.Process(target=case, name=case.__name__) for case in (
-    legacy_choice, modern_choice, repeated_keys_and_auto_handoff, vanished_choice)]
+    legacy_choice, modern_choice, repeated_keys_and_auto_handoff, vanished_choice,
+    message_with_command)]
 sys.stdout.flush()
 for worker in workers:
     worker.start()

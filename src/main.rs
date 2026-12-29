@@ -410,7 +410,7 @@ fn main() -> io::Result<()> {
             app.armed = None;
             match due {
                 Ok((path, slug, to_codex)) => start_cli_action(
-                    AppAction::Flow(path, slug, to_codex, None),
+                    AppAction::Flow(path, slug, to_codex, None, String::new()),
                     &mut processes,
                     &mut app,
                     chat_area,
@@ -636,7 +636,7 @@ fn main() -> io::Result<()> {
                 if matches!(
                     (search, command),
                     (true, 'f' | 'c') | (false, 'd' | 'x' | 's')
-                ) || (app.popup.is_none() && matches!(command, 'a' | 'b' | 'n' | 't'))
+                ) || (app.popup.is_none() && matches!(command, 'a' | 'b' | 'n' | 'r' | 't'))
                 {
                     key.modifiers.remove(KeyModifiers::ALT);
                 }
@@ -665,7 +665,8 @@ fn main() -> io::Result<()> {
                 let command = app::App::shortcut_character(ch);
                 if !can_open
                     || !(key.modifiers.is_empty()
-                        || (command == 't' && key.modifiers == KeyModifiers::SHIFT))
+                        || (matches!(command, 't' | 'd' | 'x' | 'r')
+                            && key.modifiers == KeyModifiers::SHIFT))
                 {
                     continue;
                 }
@@ -733,6 +734,25 @@ fn main() -> io::Result<()> {
                             d.choose_agent = true;
                         }
                     }
+                    'r' if app.popup.is_none() => {
+                        match flow::next_review(&app, processes.active_id()) {
+                            Ok((path, slug, review)) if key.modifiers == KeyModifiers::SHIFT => {
+                                app.popup = Some(flow::message_popup(
+                                    path,
+                                    slug,
+                                    review.to_codex(),
+                                    Some(review),
+                                ));
+                            }
+                            Ok((path, slug, review)) => start_cli_action(
+                                AppAction::Review(path, slug, review, String::new()),
+                                &mut processes,
+                                &mut app,
+                                chat_area,
+                            )?,
+                            Err(reason) => app.status = reason,
+                        }
+                    }
                     'd' | 'x' => {
                         let task = if let Some(popup) = &app.popup {
                             popup
@@ -760,9 +780,14 @@ fn main() -> io::Result<()> {
                             flow::selected(&app, processes.active_id())
                         };
                         if let Some((path, slug)) = task {
+                            if key.modifiers == KeyModifiers::SHIFT {
+                                app.popup =
+                                    Some(flow::message_popup(path, slug, command == 'x', None));
+                                continue;
+                            }
                             app.popup = None;
                             start_cli_action(
-                                AppAction::Flow(path, slug, command == 'x', None),
+                                AppAction::Flow(path, slug, command == 'x', None, String::new()),
                                 &mut processes,
                                 &mut app,
                                 chat_area,
@@ -785,6 +810,35 @@ fn main() -> io::Result<()> {
                         && app.focused_panel == FocusPanel::Projects))
             {
                 leader = key.kind == KeyEventKind::Press;
+                continue;
+            }
+            // Before the global shortcuts, so that none of them drops the typed text.
+            if let Some(popup) = &mut app.popup
+                && popup.kind == workspace::Kind::Message
+            {
+                match &input {
+                    Event::Paste(text) => popup.append_message(text),
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        if key.code == KeyCode::Esc {
+                            app.popup = None;
+                        } else if let Some(workspace::Target::Message(path, slug, codex, review)) =
+                            popup.message_key(key)
+                        {
+                            let message = std::mem::take(&mut popup.query);
+                            app.popup = None;
+                            start_cli_action(
+                                match review {
+                                    Some(review) => AppAction::Review(path, slug, review, message),
+                                    None => AppAction::Flow(path, slug, codex, None, message),
+                                },
+                                &mut processes,
+                                &mut app,
+                                chat_area,
+                            )?;
+                        }
+                    }
+                    _ => {}
+                }
                 continue;
             }
             if let Event::Key(key) = &input
@@ -887,16 +941,27 @@ fn main() -> io::Result<()> {
                         }
                         workspace::Target::Launch(path, slug) => {
                             start_cli_action(
-                                AppAction::Flow(path, slug, false, None),
+                                AppAction::Flow(path, slug, false, None, String::new()),
                                 &mut processes,
                                 &mut app,
                                 chat_area,
                             )?;
                             continue;
                         }
-                        workspace::Target::State(path, slug, codex, source) => {
+                        // Launched above, where the message window takes its keys.
+                        workspace::Target::Message(..) => continue,
+                        workspace::Target::Review(path, slug, review, message) => {
                             start_cli_action(
-                                AppAction::Flow(path, slug, codex, Some(source)),
+                                AppAction::Review(path, slug, review, message),
+                                &mut processes,
+                                &mut app,
+                                chat_area,
+                            )?;
+                            continue;
+                        }
+                        workspace::Target::State(path, slug, codex, source, message) => {
+                            start_cli_action(
+                                AppAction::Flow(path, slug, codex, Some(source), message),
                                 &mut processes,
                                 &mut app,
                                 chat_area,
@@ -2164,26 +2229,61 @@ fn start_cli_action(
     area: ratatui::layout::Rect,
 ) -> io::Result<()> {
     // Two state files are ambiguous: ask before anything, an armed handoff included, changes.
-    if let AppAction::Flow(path, slug, codex, None) = &action
-        && let Some(popup) = flow::choose_state(path, slug, *codex)
+    if let AppAction::Flow(path, slug, codex, None, message) = &action
+        && let Some(popup) = flow::choose_state(path, slug, *codex, message)
+    {
+        app.popup = Some(popup);
+        return Ok(());
+    }
+    if let AppAction::Review(path, slug, review, message) = &action
+        && let Some(popup) = flow::confirm_review(path, slug, *review, message)
     {
         app.popup = Some(popup);
         return Ok(());
     }
     let is_codex = match &action {
+        AppAction::Review(_, _, review, _) => review.to_codex(),
         AppAction::NewChat { .. } => app.new_chat_dialog.as_ref().is_some_and(|d| d.codex),
         AppAction::Resume { id, .. } => codex::is_codex(id),
-        AppAction::Flow(_, _, codex, _) => *codex,
+        AppAction::Flow(_, _, codex, ..) => *codex,
     };
     let new_project = match &action {
         AppAction::NewChat { project_path, .. } => Some(project_path.clone()),
         _ => None,
     };
     let result = match action {
-        AppAction::Flow(path, slug, to_codex, source) => {
+        AppAction::Review(path, slug, review, message) => {
+            let prompt = flow::with_message(flow::review_prompt(&slug, review), &message);
+            app.armed = None;
+            let result = processes.start(
+                None,
+                format!("ревью · {slug}"),
+                &path,
+                if is_codex {
+                    pty::Launch::Codex(Some(&prompt))
+                } else {
+                    pty::Launch::Prompt(&prompt)
+                },
+                if is_codex {
+                    app.codex_model().map(str::to_owned)
+                } else {
+                    app.current_model()
+                }
+                .as_deref(),
+                area,
+            );
+            if result.is_ok() {
+                match review {
+                    flow::Review::Start { round, .. } => app.reviews.insert((path, slug), round),
+                    flow::Review::Return { .. } => app.reviews.remove(&(path, slug)),
+                };
+            }
+            result
+        }
+        AppAction::Flow(path, slug, to_codex, source, message) => {
             let prompt = if to_codex {
                 match flow::prompt(&path, &slug, true, source) {
-                    Ok(s) => Some(s),
+                    Ok(s) => Some(flow::with_message(s, &message)),
                     Err(e) => {
                         app.status = e.to_string();
                         return Ok(());
@@ -2200,7 +2300,7 @@ fn start_cli_action(
                 if to_codex {
                     pty::Launch::Codex(prompt.as_deref())
                 } else {
-                    pty::Launch::Flow(&slug, source)
+                    pty::Launch::Flow(&slug, source, &message)
                 },
                 if to_codex {
                     app.codex_model().map(str::to_owned)

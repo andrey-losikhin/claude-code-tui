@@ -12,6 +12,9 @@ const SWITCH: u64 = 170_000;
 // Percent of the 5 hour window from which the other agent is offered.
 const LIMIT_5H: u8 = 90;
 const STATE: &str = "flow-state.md";
+/// Linux allows 128 KiB for one argument, and the prompt is passed as one.
+pub const MESSAGE_LIMIT: usize = 100 * 1024;
+const MESSAGE: &str = "\n\nСообщение пользователя:\n";
 const TWO_STATES_REFUSAL: &str = "Автоперенос снят: два состояния задачи · Alt+Space D/X";
 
 /// Which of the two state files of a task a new chat continues from.
@@ -314,7 +317,8 @@ pub fn footer(app: &App, active: Option<&str>) -> String {
         .filter(|used| *used >= LIMIT_5H)
         .map_or_else(String::new, |used| format!("лимит 5ч {used}% · "));
     format!(
-        "{armed}{}k {hint} · {limit}Alt+Space {} продолжить · ",
+        "{}{armed}{}k {hint} · {limit}Alt+Space {} продолжить · ",
+        review_hint(app, s),
         c.tokens / 1000,
         if to_codex { "X" } else { "D" }
     )
@@ -894,8 +898,220 @@ pub fn prompt(
     }
 }
 
+pub fn with_message(prompt: String, message: &str) -> String {
+    match message.trim() {
+        "" => prompt,
+        text => format!("{prompt}{MESSAGE}{text}"),
+    }
+}
+
+/// Command arguments without the message, whose words must not be taken for a task name.
+pub fn without_message(args: &str) -> &str {
+    args.split_once(MESSAGE).map_or(args, |(args, _)| args)
+}
+
+pub const REVIEW_PROMPT: &str = "Независимое ревью задачи ";
+const HANDOFF: &str = "review-handoff.md";
+// Rounds of external review that start without a confirmation.
+const REVIEW_ROUNDS: u32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Review {
+    /// Codex reviews the task; a round over the limit has to be confirmed.
+    Start { round: u32, confirmed: bool },
+    /// Claude takes the finished review apart.
+    Return { round: u32 },
+}
+
+impl Review {
+    pub fn to_codex(self) -> bool {
+        matches!(self, Self::Start { .. })
+    }
+}
+
+fn review_file(round: u32) -> String {
+    format!("external-review-{round}.md")
+}
+
+fn last_round(project: &Path, slug: &str) -> u32 {
+    std::fs::read_dir(project.join(".docs/tasks").join(slug))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let number = name.to_str()?.strip_prefix("external-review-")?;
+            number.strip_suffix(".md")?.parse().ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn review_written(project: &Path, slug: &str, round: u32) -> bool {
+    artifact(project, slug, &review_file(round)).is_ok_and(|(text, _)| !text.trim().is_empty())
+}
+
+fn reviewer_busy(app: &App, project: &Path, slug: &str) -> bool {
+    app.sessions.iter().any(|s| {
+        crate::codex::is_codex(&s.id)
+            && s.project_path == project
+            && s.flow.as_deref() == Some(slug)
+            && matches!(
+                app.activity.states.get(&s.id),
+                Some(Status::Working | Status::Permission | Status::Input)
+            )
+    })
+}
+
+/// What Alt+Space R does for the selected task: starts a review in Codex or hands
+/// the finished one back to Claude.
+pub fn next_review(app: &App, active: Option<&str>) -> Result<(PathBuf, String, Review), String> {
+    let (project, slug) = selected(app, active).ok_or("Выберите задачу z-flow · Alt+Space S")?;
+    let started = app.reviews.get(&(project.clone(), slug.clone())).copied();
+    let on_task = app.focused_panel == FocusPanel::Projects
+        && matches!(
+            app.selected_row.and_then(|row| app.rows.get(row)),
+            Some(SidebarRow::Flow(..))
+        );
+    let from_codex =
+        !on_task && chat_to_bind(app, active).is_some_and(|id| crate::codex::is_codex(&id));
+    if (started.is_some() || from_codex) && reviewer_busy(app, &project, &slug) {
+        return Err("Codex ещё работает над ревью".into());
+    }
+    let last = last_round(&project, &slug);
+    let round = started.unwrap_or(last);
+    if (started.is_some() || from_codex) && review_written(&project, &slug, round) {
+        return Ok((project, slug, Review::Return { round }));
+    }
+    if from_codex {
+        return Err(format!(
+            "Нет готового ревью: .docs/tasks/{slug}/{}",
+            review_file(round.max(1))
+        ));
+    }
+    if artifact(&project, &slug, HANDOFF).is_err() {
+        return Err(format!(
+            "Нет пакета .docs/tasks/{slug}/{HANDOFF} · попросите Claude собрать его для внешнего ревью"
+        ));
+    }
+    let review = Review::Start {
+        round: last.saturating_add(1),
+        confirmed: false,
+    };
+    Ok((project, slug, review))
+}
+
+pub fn review_prompt(slug: &str, review: Review) -> String {
+    match review {
+        Review::Start { round, .. } => format!(
+            "{REVIEW_PROMPT}{slug} по .docs/tasks/{slug}/{HANDOFF}. Прочитай файл и выполни ревью по инструкции из него. Код не меняй. Полный ответ запиши в .docs/tasks/{slug}/{}, другие файлы не трогай.",
+            review_file(round)
+        ),
+        Review::Return { round } => {
+            format!(
+                "/z-flow {slug} | review:.docs/tasks/{slug}/{}",
+                review_file(round)
+            )
+        }
+    }
+}
+
+/// The question before a review round over the limit.
+pub fn confirm_review(project: &Path, slug: &str, review: Review, message: &str) -> Option<Popup> {
+    let Review::Start {
+        round,
+        confirmed: false,
+    } = review
+    else {
+        return None;
+    };
+    if round <= REVIEW_ROUNDS {
+        return None;
+    }
+    let confirmed = Review::Start {
+        round,
+        confirmed: true,
+    };
+    let target = Target::Review(
+        project.to_owned(),
+        slug.to_owned(),
+        confirmed,
+        message.to_owned(),
+    );
+    let mut popup = Popup::new(
+        Kind::Flows,
+        vec![Entry {
+            label: format!("Запустить круг {round} внешнего ревью"),
+            target,
+        }],
+    );
+    popup.hint = format!(
+        "Кругов уже {} из {REVIEW_ROUNDS} · Enter запустить",
+        round - 1
+    );
+    Some(popup)
+}
+
+fn review_hint(app: &App, s: &Session) -> &'static str {
+    let ready = s.flow.as_ref().is_some_and(|slug| {
+        app.reviews
+            .get(&(s.project_path.clone(), slug.clone()))
+            .is_some_and(|round| {
+                !reviewer_busy(app, &s.project_path, slug)
+                    && review_written(&s.project_path, slug, *round)
+            })
+    });
+    if ready {
+        "ревью готово · Alt+Space R · "
+    } else {
+        ""
+    }
+}
+
+#[test]
+fn review_prompts_keep_the_task_and_rounds_are_limited() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let task = root.join(".docs/tasks/demo");
+    std::fs::create_dir_all(&task).unwrap();
+    assert_eq!(last_round(&root, "demo"), 0);
+    for (name, text) in [("1", "a"), ("10", " \n"), ("x", "a")] {
+        std::fs::write(task.join(format!("external-review-{name}.md")), text).unwrap();
+    }
+    assert_eq!(last_round(&root, "demo"), 10);
+    assert!(review_written(&root, "demo", 1));
+    assert!(!review_written(&root, "demo", 10) && !review_written(&root, "demo", 2));
+    std::fs::remove_dir_all(&root).unwrap();
+    let start = |round, confirmed| Review::Start { round, confirmed };
+    for (review, asks) in [
+        (start(2, false), false),
+        (start(3, false), true),
+        (start(3, true), false),
+        (Review::Return { round: 3 }, false),
+    ] {
+        assert_eq!(confirm_review(&root, "demo", review, "").is_some(), asks);
+    }
+    let text = with_message(review_prompt("demo", start(1, false)), "проверь миграцию");
+    assert_eq!(crate::sessions::task_candidate(&text), Some(("demo", true)));
+    let text = review_prompt("demo", Review::Return { round: 1 });
+    assert_eq!(
+        crate::sessions::task_candidate(&text),
+        Some(("demo", false))
+    );
+}
+
+pub fn message_popup(project: PathBuf, slug: String, codex: bool, review: Option<Review>) -> Popup {
+    let agent = if codex { "Codex" } else { "Claude" };
+    Popup::new(
+        Kind::Message,
+        vec![Entry {
+            label: format!("{slug} · {agent}"),
+            target: Target::Message(project, slug, codex, review),
+        }],
+    )
+}
+
 /// The question to ask before continuing a task that has both state files.
-pub fn choose_state(project: &Path, slug: &str, codex: bool) -> Option<Popup> {
+pub fn choose_state(project: &Path, slug: &str, codex: bool, message: &str) -> Option<Popup> {
     valid_slug(slug)?;
     let entry = |source: StateSource| -> Option<Entry> {
         let (dir, name) = source.file(slug);
@@ -911,7 +1127,13 @@ pub fn choose_state(project: &Path, slug: &str, codex: bool) -> Option<Popup> {
         };
         Some(Entry {
             label: format!("{file} · изменён {changed}"),
-            target: Target::State(project.to_owned(), slug.to_owned(), codex, source),
+            target: Target::State(
+                project.to_owned(),
+                slug.to_owned(),
+                codex,
+                source,
+                message.to_owned(),
+            ),
         })
     };
     let entries = vec![entry(StateSource::Legacy)?, entry(StateSource::Modern)?];
@@ -959,9 +1181,9 @@ fn choose_state_asks_only_about_two_readable_files() {
     std::fs::create_dir_all(&legacy).unwrap();
     std::fs::create_dir_all(&modern).unwrap();
     std::fs::write(legacy.join(STATE), "a").unwrap();
-    assert!(choose_state(&root, "demo", true).is_none());
+    assert!(choose_state(&root, "demo", true, "").is_none());
     std::fs::write(modern.join("state.md"), "b").unwrap();
-    let popup = choose_state(&root, "demo", true).unwrap();
+    let popup = choose_state(&root, "demo", true, "утверждаю").unwrap();
     assert_eq!(popup.kind, Kind::Flows);
     assert_eq!(
         popup.hint,
@@ -979,8 +1201,9 @@ fn choose_state_asks_only_about_two_readable_files() {
         );
         assert!(matches!(
             &entry.target,
-            Target::State(path, slug, true, source)
+            Target::State(path, slug, true, source, message)
                 if path == &root && slug == "demo" && *source == expected
+                    && message == "утверждаю"
         ));
     }
     std::fs::remove_dir_all(root).unwrap();
