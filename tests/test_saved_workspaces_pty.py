@@ -60,8 +60,9 @@ while os.read(0,4096): pass
         tui.wait(lambda: cfg()['layout']['projects_percent']==61)
         tui.send(mouse(80,22)+mouse(80,28,1)+mouse(80,28,2))
         tui.wait(lambda: cfg()['layout']['chat_percent']==69)
+        # The layout is saved before the frame that shows it.
         for label in ('1 · Проекты','2 · Claude Code','3 · Открытые чаты','4 · ✎ Заметка'):
-            assert any(label in line for line in screen(tui)), label
+            tui.wait(lambda: any(label in line for line in screen(tui)))
         manager(); choose('Сохранить как')
         tui.wait(lambda: any('Название сессии:' in line for line in screen(tui)))
         choose('Work')

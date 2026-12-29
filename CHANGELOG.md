@@ -4,6 +4,16 @@ Notable changes are recorded here using the [Keep a Changelog](https://keepachan
 format. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Open the window at once and load the chat history in the background.
+
+- Read the history once at startup instead of twice, and do not open unchanged files later.
+
+- Keep a task folder selected when a new chat appears in it.
+
+- Close a chat without freezing the interface while its CLI stops.
+
+- Fixed message search losing results: one very long record no longer hides the rest of a chat, a chat with many hits no longer crowds out the others, and chats over 32 MiB are searched. Search now uses several threads.
+
 - Continue a task with your own message, such as an approval or an external review, with Alt+Space, then Shift+D or Shift+X.
 
 - Review a task in Codex and hand the finished review back to Claude with Alt+Space, then R.

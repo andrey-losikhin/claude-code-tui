@@ -231,11 +231,12 @@ class TwoStates:
         return any(text in line for line in screen(self.tui))
 
     def folder(self, mark):
-        return any(mark+' [' in line[:48] and '] demo · ' in line[:48] for line in screen(self.tui))
+        # The stage after the name disappears once a case removes the state files.
+        return any(mark+' [' in line[:48] and '] demo' in line[:48] for line in screen(self.tui))
 
     def select_task(self):
         self.tui.wait(lambda: self.folder('▾'))
-        row = next(i for i, line in enumerate(screen(self.tui), 1) if '] demo · ' in line[:48])
+        row = next(i for i, line in enumerate(screen(self.tui), 1) if '] demo' in line[:48])
         self.tui.send(f'\x1b[<0;6;{row}M\x1b[<0;6;{row}m'.encode())
         self.tui.wait(lambda: self.folder('▸'))
         self.tui.send(b'\r')

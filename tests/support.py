@@ -21,7 +21,7 @@ os.environ.pop('CCT_AGENT_ICONS', None)
 
 
 class Tui:
-    def __init__(self, env):
+    def __init__(self, env, wait_history=True):
         self.data = bytearray()
         self.exited = False
         self.pid, self.fd = pty.fork()
@@ -32,6 +32,13 @@ class Tui:
             os.execve(BINARY, [str(BINARY)], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 150, 0, 0))
         self.wait(lambda: "Проекты" in self.text())
+        if wait_history:
+            self.wait(self.history_loaded)
+
+    def history_loaded(self):
+        # Only the footer shows it; the last write to that row wins.
+        from screen import screen
+        return not any("История загружается" in line for line in screen(self))
 
     def text(self):
         return "".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", self.data.decode(errors="replace")).split())

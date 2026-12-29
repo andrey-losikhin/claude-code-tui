@@ -407,6 +407,10 @@ impl Manager {
                 "Закрыть текущие чаты и восстановить сессию".into(),
                 Action::Restore(id),
             ),
+            // Without the history a saved chat could be started anew instead of resumed.
+            Action::Restore(_) if app.history_loading => {
+                return Err("История ещё загружается, повторите чуть позже".into());
+            }
             Action::Close | Action::Restore(_) => {
                 let pending = if let Action::Restore(id) = action {
                     let snapshot = app

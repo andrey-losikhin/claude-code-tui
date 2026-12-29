@@ -19,7 +19,7 @@ use vt100::{Color as VtColor, Parser};
 struct ManagedSession {
     title: String,
     project_path: PathBuf,
-    master: Box<dyn MasterPty>,
+    master: Box<dyn MasterPty + Send>,
     writer: InputWriter,
     child: Box<dyn Child + Send + Sync>,
     output: Receiver<Vec<u8>>,
@@ -190,6 +190,8 @@ pub struct OpenSession {
 pub struct PtyManager {
     sessions: HashMap<String, ManagedSession>,
     order: Vec<String>,
+    // Closed sessions whose processes are still being stopped.
+    closing: HashMap<String, thread::JoinHandle<()>>,
     active: Option<String>,
     selection: Option<DragSelection>,
     flash: Option<(std::time::Instant, DragSelection)>,
@@ -595,6 +597,10 @@ impl PtyManager {
         command: CommandBuilder,
         size: Rect,
     ) -> io::Result<String> {
+        // Two processes must not work with one chat at the same time.
+        if let Some(worker) = self.closing.remove(&session_id) {
+            let _ = worker.join();
+        }
         let cols = size.width.saturating_sub(2).max(1);
         let rows = size.height.saturating_sub(2).max(1);
         let pty_system = native_pty_system();
@@ -799,15 +805,18 @@ impl PtyManager {
     }
 
     pub fn close_id(&mut self, id: &str) -> io::Result<Option<String>> {
-        let Some(session) = self.sessions.get_mut(id) else {
+        let Some(session) = self.sessions.remove(id) else {
             return Ok(None);
         };
-
+        self.closing.retain(|_, worker| !worker.is_finished());
         if session.stopped.is_none() {
-            terminate(vec![&mut session.child]);
+            let worker = thread::spawn(move || {
+                // Own the whole session: dropping the PTY sends newline/EOT to a live child.
+                let mut session = session;
+                terminate(vec![&mut session.child]);
+            });
+            self.closing.insert(id.to_owned(), worker);
         }
-
-        self.sessions.remove(id);
         self.order.retain(|session_id| session_id != id);
         if self.active_id() == Some(id) {
             self.active = None;
@@ -1471,6 +1480,9 @@ impl Drop for PtyManager {
                 .map(|session| &mut session.child)
                 .collect(),
         );
+        for (_, worker) in self.closing.drain() {
+            let _ = worker.join();
+        }
     }
 }
 

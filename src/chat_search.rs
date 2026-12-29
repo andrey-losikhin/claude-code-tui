@@ -435,7 +435,9 @@ pub fn render(frame: &mut Frame, popup: &mut Popup, area: Rect, theme: Theme) ->
                 if r.hits == 0 {
                     "—".into()
                 } else {
-                    r.hits.to_string()
+                    // The search stops counting a chat at the limit.
+                    let more = r.hits >= crate::search::MAX_HITS;
+                    format!("{}{}", r.hits, if more { "+" } else { "" })
                 },
                 note,
                 r.summary.clone(),

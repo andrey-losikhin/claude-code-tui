@@ -32,6 +32,8 @@ chat-only selection, clipboard fallback and Neovim output snapshots. The workspa
 scenario also invokes the real hook adapter with synthetic events, verifies unread
 markers and opt-in notification content, fuzzy/global modals, saved layout dragging,
 title-first chat search with opt-in message search excluding tools and Enter resuming the chat, and selection append preserving a dirty editor.
+The startup scenario checks the first frame before a long history is read and closing
+of a CLI that ignores SIGTERM.
 The panel-digits scenario verifies classic Alt, CSI-u/repeats from active Claude
 and Neovim insert mode, modals/viewers, hidden/maximized panels and launcher argv
 with stub terminals. It does

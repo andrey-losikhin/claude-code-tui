@@ -7,6 +7,8 @@ use crate::config::{self, UserConfig};
 use crate::new_chat::{DialogAction, NewChatDialog};
 use crate::sessions::{self, Session};
 
+const HISTORY_LOADING: &str = "История загружается…";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarRow {
     Project(PathBuf),
@@ -14,6 +16,18 @@ pub enum SidebarRow {
     Flow(PathBuf, String, usize),
     ShowMore(PathBuf),
     ShowLess(PathBuf),
+}
+
+impl SidebarRow {
+    // A task folder stays the same row when the number of its chats changes.
+    fn same_row(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Flow(path, slug, _), Self::Flow(other_path, other_slug, _)) => {
+                path == other_path && slug == other_slug
+            }
+            _ => self == other,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -81,6 +95,8 @@ pub struct App {
     rename_session_id: Option<String>,
     config_writable: bool,
     history_scanner: sessions::HistoryScanner,
+    /// The first scan is still running, so saved chats are not known yet.
+    pub history_loading: bool,
     history: Result<sessions::ScanResult, String>,
 }
 
@@ -317,22 +333,19 @@ impl App {
     pub fn load() -> Self {
         let (config, config_error) = config::load();
         let config_writable = config_error.is_none();
-        let mut history_scanner = sessions::HistoryScanner::new();
-        let history = match sessions::default_history_path() {
-            Some(root) => history_scanner
-                .initial_scan(
-                    root,
-                    config.session_projects.clone(),
-                    config.session_flows.clone(),
-                )
-                .map_err(|error| format!("Не удалось прочитать историю: {error}")),
-            None => Err("Переменная HOME не задана".to_owned()),
-        };
-        let mut app = Self::with_config(config, config_writable, history_scanner, history);
+        let mut app = Self::with_config(
+            config,
+            config_writable,
+            sessions::HistoryScanner::new(),
+            Ok(Default::default()),
+        );
         app.reload_sessions();
+        if app.history.is_ok() {
+            app.history_loading = true;
+            app.status = HISTORY_LOADING.to_owned();
+        }
         if config::usage_enabled() {
             app.activity.load_limits(config::limits_path());
-            app.refresh_codex_limits();
         }
         if let Some(error) = config_error {
             app.status.push_str(" · ");
@@ -386,6 +399,7 @@ impl App {
             rename_session_id: None,
             config_writable,
             history_scanner,
+            history_loading: false,
             history,
         }
     }
@@ -428,13 +442,15 @@ impl App {
         &mut self,
         processes: &mut crate::pty::PtyManager,
         mut rebind: impl FnMut(&str, &str),
-    ) -> bool {
-        if self.input_active() {
-            return false;
+    ) -> Option<bool> {
+        if self.input_active() && !self.history_loading {
+            return None;
         }
         if let Some(result) = self.history_scanner.take_result() {
+            let mut changed = false;
             if let Ok(scan) = &result {
                 processes.bind_codex(&scan.sessions, |old, new| {
+                    changed = true;
                     rebind(old, new);
                     for snapshot in &mut self.config.workspaces {
                         snapshot.bind_codex(old, new);
@@ -445,13 +461,37 @@ impl App {
                     rebind_chat(&mut self.config, self.popup.as_mut(), old, new);
                 });
             }
-            self.history = result.map_err(|error| format!("Не удалось прочитать историю: {error}"));
+            let history = result.map_err(|error| format!("Не удалось прочитать историю: {error}"));
+            changed |= history != self.history;
+            self.history = history;
             self.refresh_codex_limits();
-            let preserve_status = self.status != "0 чатов";
-            self.reload_with_open_sessions(&processes.open_sessions(), preserve_status, false);
-            return true;
+            if std::mem::take(&mut self.history_loading) {
+                self.finish_loading(&processes.open_sessions());
+                return Some(true);
+            }
+            if changed {
+                let preserve_status = self.status != "0 чатов";
+                self.reload_with_open_sessions(&processes.open_sessions(), preserve_status, false);
+            }
+            return Some(changed);
         }
-        false
+        None
+    }
+
+    fn finish_loading(&mut self, open: &[crate::pty::OpenSession]) {
+        // A configuration warning may follow the loading text.
+        let warning = self.status.strip_prefix(HISTORY_LOADING).map(str::to_owned);
+        // The first row was selected in an incomplete list, not by the user.
+        if self.selected_row == Some(0) && self.selected_session.is_none() {
+            self.selected_row = None;
+        }
+        self.reload_with_open_sessions(open, warning.is_none(), false);
+        if let Some(warning) = warning {
+            self.status.push_str(&warning);
+        }
+        if let Some(dialog) = &mut self.new_chat_dialog {
+            dialog.add_projects(self.sessions.iter().map(|s| s.project_path.as_path()));
+        }
     }
 
     // Taken from every rollout: the newest file may be an old chat with an expired window.
@@ -636,7 +676,7 @@ impl App {
             self.selected_row = self
                 .rows
                 .iter()
-                .position(|item| item == &row)
+                .position(|item| item.same_row(&row))
                 .or(self.selected_row);
         }
     }
@@ -951,7 +991,7 @@ impl App {
         }
 
         self.selected_row = previous_selection
-            .and_then(|previous| self.rows.iter().position(|row| row == &previous))
+            .and_then(|previous| self.rows.iter().position(|row| row.same_row(&previous)))
             .or_else(|| {
                 self.rows.iter().position(|row| {
                     matches!(row, SidebarRow::Session(index) if Some(*index) == self.selected_session)
@@ -1361,6 +1401,38 @@ mod tests {
 
     fn jsonl(rows: &[Value]) -> String {
         rows.iter().map(|row| format!("{row}\n")).collect()
+    }
+
+    #[test]
+    fn task_folder_stays_selected_when_it_gets_another_chat() {
+        let mut app = App::with_config(
+            UserConfig::default(),
+            false,
+            sessions::HistoryScanner::new(),
+            Ok(sessions::ScanResult {
+                sessions: vec![chat("a", Some("demo"))],
+                ..Default::default()
+            }),
+        );
+        app.reload_with_open_sessions(&[], true, false);
+        let folder = |app: &App| {
+            app.rows
+                .iter()
+                .position(|row| matches!(row, SidebarRow::Flow(..)))
+        };
+        app.selected_row = folder(&app);
+        assert!(app.selected_row.is_some());
+        app.history
+            .as_mut()
+            .unwrap()
+            .sessions
+            .push(chat("b", Some("demo")));
+        app.reload_with_open_sessions(&[], true, false);
+        assert!(matches!(
+            app.rows[app.selected_row.unwrap()],
+            SidebarRow::Flow(_, _, 2)
+        ));
+        assert_eq!(app.selected_row, folder(&app));
     }
 
     #[test]

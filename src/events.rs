@@ -48,7 +48,7 @@ pub struct HookEvent {
     usage: Usage,
 }
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize)]
+#[derive(Clone, Default, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Usage {
     pub percentages: [Option<u8>; 3],
     pub model: Option<String>,

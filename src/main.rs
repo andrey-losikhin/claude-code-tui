@@ -215,7 +215,8 @@ fn main() -> io::Result<()> {
             last_history_refresh = Instant::now();
         }
         let mut bound = Vec::new();
-        let history_updated = app.poll_history(&mut processes, |old, new| {
+        let loading = app.history_loading;
+        let history_polled = app.poll_history(&mut processes, |old, new| {
             for id in [&mut tracked_chat, &mut previous_chat] {
                 if id.as_deref() == Some(old) {
                     *id = Some(new.to_owned());
@@ -227,6 +228,12 @@ fn main() -> io::Result<()> {
                 panel.rebind(old, new);
             }
         });
+        if loading && !app.history_loading {
+            // An open search was built without the saved chats.
+            search_query_sent.clear();
+        }
+        // An unchanged history still matters below: hooks may arrive after it was read.
+        let history_updated = history_polled.is_some();
         if history_updated {
             for session in &app.sessions {
                 if let Some(snap) = &session.codex
@@ -240,7 +247,7 @@ fn main() -> io::Result<()> {
             }
         }
         let theme = theme.for_chat(processes.active_id());
-        redraw |= history_updated;
+        redraw |= history_polled == Some(true);
         if app.armed.as_ref().is_some_and(|arm| {
             processes.active_id() != Some(&arm.id) || !processes.is_running(&arm.id)
         }) {

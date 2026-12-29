@@ -49,6 +49,9 @@ use `claude --resume=<id>`. PTYs are keyed by session ID; selecting a running
 session reuses its process. Open entries appear before Claude writes history.
 Closing a PTY removes it from the open list but leaves persisted history/notes.
 
+The first history scan runs in the background: the window opens at once and saved
+chats appear when it ends. Restoring a named workspace waits for it.
+
 History is polled every two seconds outside modal/text input and after process
 completion. The selected transcript path is retained so search uses the same
 file as the sidebar when duplicate IDs exist. Selected rows are reconciled by session ID. The last nonempty
@@ -86,7 +89,8 @@ Notes live in `~/knowledge-base/claude-code-tui/notes/<session-id>.md`.
 Existing XDG notes are copied on open without overwrite. Hidden editor PTYs keep
 unsaved buffers; visibility follows the active chat. Exiting asks Neovim editors
 to `:confirm qall` and waits for them. Output-viewer snapshots are disposable;
-normal close removes them. See [security boundaries](../SECURITY.md).
+normal close removes them. A closed chat leaves the list at once while a worker stops
+its process; reopening the same chat and exiting wait for that worker. See [security boundaries](../SECURITY.md).
 
 ## Activity, search and layout
 
@@ -106,8 +110,10 @@ Enter targets the real CLI session, never a snippet editor. Query, scope, table
 selection/offset and preview focus remain in the same popup. Note preview reads
 at most 256 KiB, strips terminal controls and never writes to Markdown or Neovim.
 The existing worker reads only saved message text and Markdown in a cancellable
-worker with explicit bounds, keeping snippets in memory. Note append operations
-use the running editor buffer when present. Layout percentages live in XDG
+worker with explicit bounds, keeping snippets in memory. Up to four threads share
+a five-second limit; a file gives at most 20 hits, and a record over 1 MiB is
+skipped alone. Note append operations use the running editor buffer when present.
+Layout percentages live in XDG
 config; maximizing is temporary and does not replace saved proportions.
 
 ## Named workspace lifecycle
@@ -146,4 +152,4 @@ Codex runs in its own PTY. The history scanner reads local rollout JSONL and nam
 
 Claude limits arrive through the statusLine hook and are merged into `limits.json` per window: the later reset wins, then the higher percentage. Codex limits are recomputed from the scanned rollouts.
 
-The history cache keeps the parser state after the last complete line of each log. When a log grows, only the new bytes are read. A truncated or replaced file, a changed tail, project hint or binding causes a full read. An unfinished last line is parsed on a copy of the state.
+The history cache keeps the parser state after the last complete line of each log. When a log grows, only the new bytes are read. A truncated or replaced file, a changed tail or binding causes a full read. A log with the same size, time and inode is not opened. An unfinished last line is parsed on a copy of the state.

@@ -92,6 +92,18 @@ impl NewChatDialog {
         }
     }
 
+    /// Projects found after the dialog was opened; the selected row stays the same.
+    pub fn add_projects<'a>(&mut self, projects: impl Iterator<Item = &'a Path>) {
+        let known: BTreeSet<_> = self.projects.iter().cloned().collect();
+        let added: BTreeSet<_> = projects.map(normalize).collect();
+        let count = self.projects.len();
+        self.projects.extend(added.difference(&known).cloned());
+        // The row after the projects opens the directory browser.
+        if count > 0 && self.selected == count {
+            self.selected = self.projects.len();
+        }
+    }
+
     pub fn start_worktree(&mut self) {
         if !self.choose_agent
             && self.browser.is_none()

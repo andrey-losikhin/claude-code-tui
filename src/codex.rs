@@ -47,7 +47,7 @@ pub fn agent_icons() -> bool {
     std::env::var_os("CCT_AGENT_ICONS").is_some_and(|v| v == "1")
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub usage: Usage,
     // When Codex reported the limits; the file time also moves on unrelated records.
