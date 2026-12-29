@@ -94,7 +94,7 @@ existing terminal/window-manager bindings can still intercept them.
 | `Alt+1 / 2 / 3 / 4` | Projects / dialogue / open sessions / note (creates or shows it) |
 | `Alt+←/→/↑/↓` | Move between panels according to their position |
 | `Alt+6` | New Codex chat in a directory you choose |
-| `Alt+Space → N` | Choose an agent (Tab switches Claude and Codex, Enter opens the directory picker) |
+| `Alt+Space → N` | Choose an agent (D for Claude, X for Codex, or Tab and Enter), then a directory |
 | `Alt+N` / `Alt+Т` | New chat: select a project directory |
 | `Alt+O` / `Alt+Щ` | Named workspace session manager |
 | `Alt+S` / `Alt+Ы` | Chat search: open and recent chats |
@@ -177,6 +177,10 @@ The installed Kitty launcher shows the Claude logo and the OpenAI mark for Codex
 
 `Alt+Space → D` continues a task in Claude and `Alt+Space → X` in Codex. Switching agents passes a reference to the task state without copying the conversation. Supported files are `.docs/tasks/<slug>/flow-state.md` and `.docs/tasks/zc-<slug>/state.md`. When both exist, the TUI shows when each was modified and asks which one to continue from. The choice is not remembered, and Esc cancels the launch.
 
+`Alt+Space → Shift+D` (Claude) or `Shift+X` (Codex) first opens a window for your message: an approval, an external review or what else to check. It is sent together with the continuation command. Pasted text keeps its line breaks, up to 100 KiB in total. Alt+Enter or Ctrl+J starts a new line, Enter launches the chat and Esc cancels. An empty message works like plain D or X.
+
+`Alt+Space → R` starts an external review: a fresh Codex chat reads `.docs/tasks/<slug>/review-handoff.md` and writes its answer to `external-review-<N>.md` next to it. When Codex is done, the footer shows “ревью готово” (review ready). Press the same keys again to open a fresh Claude chat with `/z-flow <slug> | review:<file>`. Your z-flow prepares the handoff file; without it the TUI only shows a hint. A third and later round asks for confirmation. After a TUI restart, press R in the Codex chat: it hands over the latest review file.
+
 **Alt+Space → T / Е** opens live chat previews. Space toggles full-width preview. Use `j/k` (`о/л`) down/up, `gg` (`пп`) first, `G` (`П`) last, `u/d` (`г/в`) up/down ten, optionally with Ctrl. `l` (`д`) or Enter activates the chat. `x` (`ч`) or Delete closes it immediately. Closing the active chat activates a neighbour. `h/q` (`р/й`) or Esc leaves the panel.
 
 Press **Alt+Space**, then choose a menu key. You can keep Alt held while choosing. In Projects, Space alone also opens it. If the desktop intercepts Alt+Space, use Alt+5. Esc cancels. Ordinary spaces still type in Claude and search, and Neovim keeps its own mappings.
@@ -185,6 +189,8 @@ Press **Alt+Space**, then choose a menu key. You can keep Alt held while choosin
 |---|---|
 | D / В | Continue in a fresh Claude chat |
 | X / Ч | Continue in a fresh Codex chat |
+| R / К | Review the task in Codex, then hand the review to Claude |
+| Shift+D / Shift+X / Shift+R | Same, with your own message added |
 | S / Ы | List tasks |
 | A / Ф | Toggle one-shot transfer for the active chat |
 | B / И | Bind the chat to a task or remove the binding |

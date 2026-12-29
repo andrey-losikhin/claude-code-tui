@@ -166,6 +166,9 @@ while True:time.sleep(1)
         tui.send(b'\x1b n')
         tui.wait(lambda:shown('Агент'))
         assert launch(b'\t\r\r','codex')==[]
+        tui.send(b'\x1b n')
+        tui.wait(lambda:shown('Агент'))
+        assert launch(b'x\r','codex')==[]
         tui.send(b'\x1bq')
         tui.finish()
     finally:

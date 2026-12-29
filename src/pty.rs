@@ -439,8 +439,11 @@ impl PtyManager {
         if let Some(model) = model {
             command.arg(format!("--model={model}"));
         }
-        if let Launch::Flow(slug, source) = launch {
-            command.arg(crate::flow::prompt(project_path, slug, false, source)?);
+        if let Launch::Flow(slug, source, message) = launch {
+            let prompt = crate::flow::prompt(project_path, slug, false, source)?;
+            command.arg(crate::flow::with_message(prompt, message));
+        } else if let Launch::Prompt(prompt) = launch {
+            command.arg(prompt);
         }
         self.spawn_session(session_id, title, project_path, command, size)
     }
@@ -1915,5 +1918,7 @@ pub enum Launch<'a> {
     New,
     Codex(Option<&'a str>),
     Resume(&'a str),
-    Flow(&'a str, Option<crate::flow::StateSource>),
+    Flow(&'a str, Option<crate::flow::StateSource>, &'a str),
+    /// A new Claude chat with a ready first message.
+    Prompt(&'a str),
 }

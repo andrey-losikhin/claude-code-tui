@@ -30,7 +30,16 @@ pub enum AppAction {
         project_path: PathBuf,
         model: Option<String>,
     },
-    Flow(PathBuf, String, bool, Option<crate::flow::StateSource>),
+    /// Project, task, whether it goes to Codex, the picked state file and the message.
+    Flow(
+        PathBuf,
+        String,
+        bool,
+        Option<crate::flow::StateSource>,
+        String,
+    ),
+    /// Project, task, review step and the message.
+    Review(PathBuf, String, crate::flow::Review, String),
     NewChat {
         project_path: PathBuf,
         model: Option<String>,
@@ -65,6 +74,8 @@ pub struct App {
     pub help_scroll_limit: u16,
     pub folded: HashSet<(PathBuf, String)>,
     pub armed: Option<crate::flow::Arm>,
+    /// Review rounds started in Codex and not yet handed back, by project and task.
+    pub reviews: HashMap<(PathBuf, String), u32>,
     shown_chats: HashMap<PathBuf, usize>,
     config: UserConfig,
     rename_session_id: Option<String>,
@@ -369,6 +380,7 @@ impl App {
             help_scroll_limit: 0,
             folded: HashSet::new(),
             armed: None,
+            reviews: HashMap::new(),
             shown_chats: HashMap::new(),
             config,
             rename_session_id: None,

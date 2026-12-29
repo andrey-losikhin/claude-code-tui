@@ -415,7 +415,11 @@ pub(crate) fn task_candidate(text: &str) -> Option<(&str, bool)> {
     if let Some(slug) = task_command(text) {
         return Some((slug, true));
     }
-    let slug = crate::flow::valid_slug(task_args(text)?.split_whitespace().next()?)?;
+    let slug = crate::flow::valid_slug(
+        crate::flow::without_message(task_args(text)?)
+            .split_whitespace()
+            .next()?,
+    )?;
     Some((slug, false))
 }
 
@@ -487,7 +491,11 @@ fn task_command(text: &str) -> Option<&str> {
         let (slug, _) = rest.split_once(" по .docs/tasks/")?;
         return crate::flow::valid_slug(slug);
     }
-    let tokens = task_args(text)?.split_whitespace();
+    if let Some(rest) = text.strip_prefix(crate::flow::REVIEW_PROMPT) {
+        let (slug, _) = rest.split_once(" по .docs/tasks/")?;
+        return crate::flow::valid_slug(slug);
+    }
+    let tokens = crate::flow::without_message(task_args(text)?).split_whitespace();
     let slug = tokens
         .clone()
         .find_map(|t| t.strip_prefix("name:"))
@@ -803,6 +811,12 @@ mod tests {
         assert_eq!(parse("<command-message>z-flow</command-message>\n<command-name>/z-flow</command-name>\n<command-args>mode:lite name:t42-x</command-args>").as_deref(), Some("t42-x"));
         assert_eq!(parse("/z-flow demo").as_deref(), Some("demo"));
         assert_eq!(parse("/z-flow demo future:1").as_deref(), Some("demo"));
+        let message = crate::flow::with_message("/z-flow demo".into(), "правь name:other\nтут");
+        assert_eq!(parse(&message).as_deref(), Some("demo"));
+        assert_eq!(
+            crate::flow::with_message("/z-flow demo".into(), " \n"),
+            "/z-flow demo"
+        );
         assert_eq!(
             parse("[$zc-flow](/skills/zc-flow/SKILL.md) demo").as_deref(),
             Some("demo")

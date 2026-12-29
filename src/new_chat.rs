@@ -116,6 +116,13 @@ impl NewChatDialog {
                     self.codex = !self.codex
                 }
                 KeyCode::Enter => self.choose_agent = false,
+                KeyCode::Char(c) => {
+                    let letter = crate::app::App::shortcut_character(c);
+                    if matches!(letter, 'd' | 'x') {
+                        self.codex = letter == 'x';
+                        self.choose_agent = false;
+                    }
+                }
                 _ => {}
             }
             return DialogAction::None;
@@ -312,6 +319,19 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn agent_is_picked_by_letter_in_both_layouts() {
+        for (letter, codex) in [('d', false), ('В', false), ('x', true), ('ч', true)] {
+            let mut dialog = NewChatDialog::new([], None);
+            dialog.choose_agent = true;
+            dialog.codex = !codex;
+            dialog.handle_key(KeyCode::Char('q'));
+            assert!(dialog.choose_agent);
+            dialog.handle_key(KeyCode::Char(letter));
+            assert!(!dialog.choose_agent && dialog.codex == codex, "{letter}");
         }
     }
 
