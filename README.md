@@ -6,7 +6,7 @@
 Many Claude Code and Codex chats in one terminal window, and you always see which one needs you.</p>
 
 <p align="center">
-  <a href="README.ru.md">Русский</a> · <a href="docs/guide.md">Guide</a> · <a href="flow/README.md">Task flow</a> ·
+  <a href="README.ru.md">Русский</a> · <a href="#install">Install</a> · <a href="#how-to-use">How to use</a> · <a href="docs/guide.md">Guide</a> · <a href="flow/README.md">Task flow</a> ·
   <a href="CHANGELOG.md">Changelog</a> · <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -24,7 +24,7 @@ VertuhAI is a terminal workspace on top of the official `claude` and `codex` com
 tools. It groups chats by project and task, keeps them running side by side and stores a
 note next to each one.
 
-The name joins *vertukhai*, Russian slang for a watchtower guard, with *AI*. The agents
+The name joins *vertukhai*, Russian slang for a prison guard on a watchtower, with *AI*. The agents
 work, and the tower keeps an eye on them.
 
 ## Why
@@ -53,7 +53,7 @@ what was the next step? VertuhAI answers these questions on one screen.
    waits. Notifications are off until you turn them on.
 5. **State lives in files, not in a chat.** A task can outlive a conversation, a context
    window and even the agent that started it.
-6. **The keyboard first.** Every action has a shortcut, in the English and Russian layouts.
+6. **The keyboard first.** Everything works without a mouse, in the English and Russian layouts.
 
 ## Features
 
@@ -68,64 +68,85 @@ what was the next step? VertuhAI answers these questions on one screen.
 
 ![Search in messages and notes with matches in context](docs/images/search.en.png)
 
-## Quick start
+## Install
 
-### Requirements
+You need Linux and:
 
-- Linux, a UTF-8 terminal, and an installed/authenticated
-  [Claude Code CLI](https://code.claude.com/docs/en/overview) on `PATH`.
-- Rust **1.88+** and Cargo when building from source.
-- Neovim on `PATH` for notes and output viewing.
-- Bash and Python 3 for the launcher/desktop installer.
-- Optional Ghostty or Kitty for a desktop-menu entry; a Nerd Font improves icons.
-- Optional `wl-copy` (Wayland), `xclip` or `xsel` (X11) for copying.
-  Without them, copying uses OSC 52 and requires terminal clipboard permission.
-
-### Build and run
+| Program | What for |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/overview) | Required. Run `claude` once and sign in |
+| [Rust 1.88+](https://rustup.rs) | Required to build |
+| Kitty or Ghostty, Python 3 | For the installer and the menu entry |
+| Neovim | For notes, viewing output and project tools |
+| [Codex CLI](https://developers.openai.com/codex/cli) | Optional, for Codex chats |
+| A [Nerd Font](https://www.nerdfonts.com) | Optional, for icons |
+| `wl-copy`, `xclip` or `xsel` | Optional, for copying if the terminal does not allow it |
 
 ```sh
 git clone https://github.com/andrey-losikhin/vertuhai.git
 cd vertuhai
-cargo build --release --locked
-./target/release/vertuhai
+./install.sh
 ```
 
-Alternatively, `./run.sh --terminal here` builds and runs in the current terminal.
-Use `./run.sh --terminal ghostty` or `--terminal kitty` for a new terminal window.
-The first build downloads Rust dependencies. To build with a populated cache
-without network access, set `CARGO_NET_OFFLINE=true`.
+The first build downloads dependencies and takes a few minutes. Then open **VertuhAI**
+from the application menu. The menu entry also passes the Alt keys to VertuhAI, so it is
+better than starting `vertuhai` in an ordinary terminal tab.
 
-### Install in the application menu
+**Without Kitty and Ghostty** run it in the current terminal: `./run.sh --terminal here`.
+If the terminal takes some Alt keys for itself, change its shortcuts.
+
+**Update:** `git pull && ./install.sh`, then reopen the window.
+
+<details>
+<summary>Uninstall</summary>
 
 ```sh
-./install.sh                         # chooses Kitty, then Ghostty
-./install.sh --terminal kitty        # choose explicitly
-./install.sh --no-build              # install an existing release build
+rm ~/.local/bin/{vertuhai,vertuhai-launch,claude-code-tui,claude-code-tui-launch}
+rm ~/.local/share/applications/vertuhai.desktop
+rm ~/.local/share/icons/hicolor/scalable/apps/vertuhai.svg
+rm -r ~/.local/share/fonts/vertuhai
 ```
 
-The installer writes the `vertuhai` command and its launcher to `~/.local/bin` and a **VertuhAI**
-desktop entry to `${XDG_DATA_HOME:-~/.local/share}/applications`. Opening that
-entry runs the installed binary without Cargo. Re-run the installer after
-updating sources; close and reopen existing TUI windows to use the new build.
-Claude authentication and terminal/Neovim configuration are not modified.
+Settings stay in `~/.config/claude-code-tui`, notes in `~/knowledge-base/claude-code-tui`.
+</details>
 
-The former `claude-code-tui` command keeps working as a link. Settings and notes stay in
-their existing `claude-code-tui` directories, so nothing has to be moved.
+The installer does not change the settings of Claude, Neovim or the terminal. The former
+`claude-code-tui` command keeps working as a link, and its settings and notes are used as
+they are.
 
-### First steps
+## How to use
+
+1. **Start a chat.** Press `Alt+N`, choose a project directory and press Enter. Chats you
+   already had in Claude Code are in the project list on the left; Enter resumes one.
+2. **Talk to the agent** as in the ordinary CLI. Permission prompts appear in the chat.
+3. **Start another chat** with `Alt+N`. The first one keeps working in the background.
+4. **Watch the marks.** `◆` means the chat needs you: an answer you have not read or a
+   permission request. `Alt+W` goes to it.
+5. **Write a note** with `Alt+M`. It is Neovim: `i` to type, `Esc` then `:w` to save.
+6. **Leave** with `Alt+Q`. Next time press `Alt+O`: the first item reopens the last chats.
 
 | Key | Action |
 | --- | --- |
-| `Alt+N` | New chat in a project directory |
+| `Alt+1` `2` `3` `4` | Projects, chat, open chats, note |
+| `Alt+N` | New chat |
 | `Alt+W` | Next chat waiting for you |
-| `Alt+F` | Search chats |
-| `Alt+M` | Note of the chat |
+| `Alt+F` | Search chats; Tab, then Space also searches messages and notes |
+| `Alt+M` | Show or hide the note |
+| `Alt+X` | Close the chat; its history remains |
 | `Alt+Space` | Task menu |
-| `Alt+K` | All commands, including the interface language |
+| `Alt+K` | All commands, notifications and the interface language |
 | `Alt+H` | All shortcuts |
 
-The [guide](docs/guide.md) describes every shortcut, saved workspaces, project tools and
-troubleshooting.
+**The limits panel** from the screenshots is off by default, because it replaces your own
+Claude status line inside VertuhAI. To turn it on, run this and reopen the window:
+
+```sh
+mkdir -p ~/.config/claude-code-tui
+touch ~/.config/claude-code-tui/usage-enabled
+```
+
+The [guide](docs/guide.md) covers every shortcut, saved workspaces, project tools and
+[troubleshooting](docs/guide.md#troubleshooting).
 
 ## Task flow
 
@@ -139,6 +160,8 @@ important steps. The commands are in this repository, in [flow](flow/README.md):
 ./flow/install.sh --dry-run   # show what would be installed
 ./flow/install.sh
 ```
+
+Then restart Claude Code and start a task: `/z-flow name:t1-fix-login <what to do>`.
 
 VertuhAI works without them as a chat workspace. The flow prompts are in Russian.
 
@@ -179,5 +202,6 @@ Report suspected vulnerabilities **privately** using [SECURITY.md](SECURITY.md).
 
 Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
 Claude Code and third-party dependencies retain their own licenses and terms.
+
 VertuhAI is an independent project. It is not affiliated with or endorsed by Anthropic or
 OpenAI; Claude, Claude Code and Codex are names of their respective owners.

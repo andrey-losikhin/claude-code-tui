@@ -2,6 +2,17 @@
 
 [README](../README.ru.md) · [English version](guide.md)
 
+## Варианты установки
+
+```sh
+./install.sh --terminal kitty   # выбрать терминал; по умолчанию Kitty, затем Ghostty
+./install.sh --no-build         # установить готовую release-сборку
+./run.sh --terminal here        # собрать и запустить без установки (также kitty, ghostty)
+```
+
+Сборка из кэша без сети: `CARGO_NET_OFFLINE=true`. Без `wl-copy`, `xclip` и `xsel`
+копирование идёт через OSC 52, терминал должен это разрешать.
+
 ## Лимиты и статус
 
 TUI не вызывает Anthropic API и не хранит токены. На рамке чата видны время запроса
