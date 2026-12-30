@@ -50,8 +50,43 @@ review by Codex. The Codex command is `$zc-flow`.
 | 7 | External review, on request | `review:<file>` |
 | 8 | Security check, on request | `/z-security` |
 
-Also included: `/z-bughunter` finds the cause of a bug, `/z-researcher` studies a project,
-`/z-ask` answers a question about the code, `/z-resume` continues an old chat from a digest.
+Commands outside the stages:
+
+| Command | What it does |
+| --- | --- |
+| `/z-bughunter` | Finds the cause of a bug: several hypotheses, each one checked |
+| `/z-researcher` | Answers a question that spans many files, with `file:line` references |
+| `/z-ask` | Answers a question about the code cheaply, without agents |
+| `/z-resume` | Continues an old chat from a short digest |
+| `$zc-flow` (Codex) | Starts or continues a task, including one started in Claude |
+| `$zc-review` (Codex) | Reviews a diff, branch or pull request; depth depends on the risk |
+
+## How it works
+
+1. `/z-flow` is the coordinator. It does not write code itself: it runs the command of each
+   stage in order and passes the result on.
+2. Each stage starts agents with a narrow role: one looks for logic errors, another for slow
+   SQL, a third for missed requirements. Each works in its own context.
+3. Every stage has an opponent: a skeptic for the plan and the review, a judge for the tests.
+   A finding has to be proved by code, a test or documentation.
+4. The state is written to `.docs/tasks/<name>/flow-state.md`: stage, approvals, next step.
+   Decisions are kept next to it. This file, not the chat, is the memory of the task.
+5. Approved files are fixed by a hash, so a plan changed after your approval is noticed.
+
+## Tokens
+
+| What is done | What it saves |
+| --- | --- |
+| State in a file | A fresh chat does not re-read the old conversation on every turn |
+| Stage instructions in separate files | Only the current stage is loaded |
+| Agents read the code | The main chat gets short answers instead of whole files |
+| Models by difficulty | 19 of 24 agents use Sonnet, 4 use Opus, 1 uses Haiku |
+| Scripts for routine work | State, hashes and reports are handled without the model |
+| `/z-resume` | A digest of up to 9000 characters instead of the full history |
+| `/z-ask`, `mode:lite` | No agents for a question, fewer for a small task |
+
+`python3 ~/.claude/scripts/task_usage.py <name>` shows the time and tokens spent on a task.
+We have no measured comparison with work without the flow, so no percentage is promised.
 
 The flow does not commit, push or deploy on its own. It writes its files to `.docs/` of the
 project and keeps that directory out of Git. A full run starts many agents and uses a lot

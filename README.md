@@ -163,7 +163,57 @@ important steps. The commands are in this repository, in [flow](flow/README.md):
 
 Then restart Claude Code and start a task: `/z-flow name:t1-fix-login <what to do>`.
 
-VertuhAI works without them as a chat workspace. The flow prompts are in Russian.
+**What you get**
+
+- **One command instead of a long prompt.** The flow reads the requirements, looks for
+  answers in your code and asks only what it could not find.
+- **You approve, it works.** It stops for your approval of the plan and tests, of the
+  release and of anything irreversible. It never commits, pushes or deploys on its own.
+- **Findings are checked.** Several agents review the code from different angles, and
+  another one tries to disprove what they found.
+- **Work is not lost.** The stage, decisions and next step are kept in a file, so a task
+  continues in a fresh chat or moves between Claude and Codex.
+
+**How it saves tokens**
+
+- A fresh chat starts from a short state file instead of the whole old conversation.
+- Instructions are loaded for the current stage, not all at once.
+- Code is read by separate agents; only their short answers return to the main chat.
+- Most agents use a cheaper model, the expensive one is kept for the hard checks.
+- `mode:lite` for small tasks and `/z-ask` for questions do without most of the agents.
+
+A full run with many agents still costs more than a single prompt: use it for tasks where a
+mistake is expensive. [More about the flow](flow/README.md).
+
+VertuhAI works without these commands as a chat workspace. The flow prompts are in Russian.
+
+## Moving a task to a fresh chat
+
+**Why.** The agent re-reads the whole conversation on every turn. The longer the chat, the
+faster it uses up your limit, and the easier it is for the agent to lose important details.
+Starting over by hand means explaining the task again.
+
+**How.** The task state is already in a file, so a new chat only needs a link to it:
+
+| Keys | What happens |
+| --- | --- |
+| `Alt+Space`, then `D` | The task continues in a fresh Claude chat |
+| `Alt+Space`, then `X` | The task continues in a fresh Codex chat |
+| `Alt+Space`, then `R` | Codex reviews the task, then Claude gets the review |
+| `Alt+Space`, then `A` | One automatic move when the chat gets too long |
+
+**Why it is convenient**
+
+- Two keys instead of retelling the task: the new chat knows the stage and the next step.
+- VertuhAI shows the context size and tells you when it is time to move: at 120k
+  tokens in Claude and at 80k or earlier in Codex.
+- When one agent is close to its five-hour limit, it suggests the other one, so work goes on.
+  This needs the limits panel to be on.
+- The old chat stays open, and chats of one task are grouped together.
+
+Moving works for tasks that keep a state file, which the task flow does for you. Anything said
+only in the chat and not saved to the state does not move.
+[Details](docs/guide.md#z-flow-tasks).
 
 ## Status and limits
 
