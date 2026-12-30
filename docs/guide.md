@@ -2,6 +2,17 @@
 
 [README](../README.md) · [Русская версия](guide.ru.md)
 
+## Installation options
+
+```sh
+./install.sh --terminal kitty   # choose the terminal; by default Kitty, then Ghostty
+./install.sh --no-build         # install an existing release build
+./run.sh --terminal here        # build and run without installing (also kitty, ghostty)
+```
+
+To build with cached dependencies and no network, set `CARGO_NET_OFFLINE=true`. Without
+`wl-copy`, `xclip` or `xsel`, copying uses OSC 52, which the terminal must allow.
+
 ## Limits and status
 
 The TUI does not call Anthropic's API or store account tokens. The chat border shows elapsed prompt time and up to three active agents from CLI hooks.

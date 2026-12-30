@@ -1,14 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="592" height="128" viewBox="0 0 592 128">
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="160" viewBox="0 0 640 160">
   <title>VertuhAI</title>
-  <rect width="592" height="128" rx="28" fill="#15151E"/>
-  <path fill="#B4A1FF" d="M54 68H74L83 111H45Z"/>
-  <circle cx="64" cy="44" r="31" fill="#B4A1FF"/>
-  <circle cx="64" cy="44" r="23" fill="#15151E"/>
-  <g transform="translate(64 44) scale(0.67)">
-    <path fill="#73E2B8" d="M-28 0Q0 -32 28 0Q0 32 -28 0Z"/>
-    <circle cx="0" cy="0" r="9" fill="#15151E"/>
+  <rect width="640" height="160" rx="30" fill="#15151E"/>
+  <g transform="translate(16 16)">
+<rect x="4" y="4" width="120" height="120" rx="22" fill="#171820" stroke="#464059" stroke-width="2"/>
+<path d="M5 23h118" stroke="#464059" stroke-width="2"/>
+<circle cx="19" cy="14" r="2" fill="#9184ae"/>
+<g xml:space="preserve" text-anchor="middle" fill="#c6b6f5" opacity=".46" font-family="DejaVu Sans Mono,monospace" font-size="10" font-weight="bold" transform="translate(-8 -4) scale(1.125 1.16)">
+<text x="64" y="37" textLength="30.1">#####</text>
+<text x="64" y="44" textLength="54.2">###+++###</text>
+<text x="64" y="51" textLength="78.3">####+@@@+####</text>
+<text x="64" y="58" textLength="90.3">#####+@@@+#####</text>
+<text x="64" y="65" textLength="78.3">####+@@@+####</text>
+<text x="64" y="72" textLength="54.2">###+++###</text>
+<text x="64" y="79" textLength="30.1">#####</text>
+</g>
+<path d="m81 96 9 8-9 8m17 0h12" fill="none" stroke="#78dfbb" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-  <path fill="#B4A1FF" d="M20 20L27 26Q15 44 27 62L20 68Q3 44 20 20M108 20L101 26Q113 44 101 62L108 68Q125 44 108 20"/>
+  <g transform="translate(36 16)">
   <g fill="none" stroke="#B4A1FF" stroke-width="10" stroke-linejoin="bevel">
     <path d="M140 30V53L156 94H160L176 53V30"/>
     <path d="M230 92H202L194 84V60L202 52H222L230 60V73H194"/>
@@ -20,5 +28,6 @@
       <path d="M464 97V48L477 35H487L500 48V97M464 72H500"/>
       <path d="M518 35H554M536 35V92M518 92H554"/>
     </g>
+  </g>
   </g>
 </svg>
